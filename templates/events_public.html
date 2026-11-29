@@ -1,0 +1,106 @@
+{% extends "base.html" %}
+{% block title %}Upcoming Events – Evesy{% endblock %}
+
+{% block content %}
+<header class="public-header">
+  <div class="public-header-inner">
+    <a href="{{ url_for('events_directory') }}" class="brand">
+      <img src="{{ url_for('static', filename='images/evesy-logo.svg') }}" alt="Evesy Logo" class="brand-mark">
+      <span class="brand-text">
+        <span class="brand-name">Evesy</span>
+        <span class="brand-tagline">Every Event, Easily.</span>
+      </span>
+    </a>
+    <a href="{{ url_for('admin_login') }}" class="btn btn-outline btn-sm">Admin Portal</a>
+  </div>
+</header>
+
+<main class="public-main">
+  {% with messages = get_flashed_messages(with_categories=true) %}
+    {% if messages %}
+      {% for category, message in messages %}
+        <div class="alert alert-{{ 'error' if category == 'error' else category }}">{{ message }}</div>
+      {% endfor %}
+    {% endif %}
+  {% endwith %}
+
+  <section style="margin-bottom:28px;">
+    <span class="badge badge-neutral" style="background:var(--blue-soft);color:var(--blue);margin-bottom:10px;">
+      Event Registration Portal
+    </span>
+    <h1 style="margin:0 0 8px;font-size:1.9rem;color:var(--navy);letter-spacing:-0.02em;">
+      Browse &amp; Register for Events
+    </h1>
+    <p style="margin:0;color:var(--text-muted);max-width:680px;">
+      Select an upcoming event below to complete your registration and receive an instant QR code ticket for on-site check-in.
+    </p>
+  </section>
+
+  {% if events %}
+    <div class="events-grid">
+      {% for ev in events %}
+        <article class="event-card">
+          <div>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px;">
+              {% if ev.is_past %}
+                <span class="badge badge-neutral">Event Ended</span>
+              {% elif ev.is_full %}
+                <span class="badge badge-error">Full Capacity</span>
+              {% else %}
+                <span class="badge badge-success">Open for Registration</span>
+              {% endif %}
+
+              {% if ev.capacity is not none %}
+                <span style="font-size:0.78rem;font-weight:600;color:var(--text-subtle);">
+                  {{ ev.spots_remaining }} / {{ ev.capacity }} spots left
+                </span>
+              {% else %}
+                <span style="font-size:0.78rem;font-weight:600;color:var(--text-subtle);">
+                  {{ ev.registered_count }} registered
+                </span>
+              {% endif %}
+            </div>
+
+            <h2 style="margin:0 0 8px;font-size:1.2rem;color:var(--navy);">{{ ev.name }}</h2>
+            {% if ev.description %}
+              <p style="margin:0 0 14px;font-size:0.9rem;color:var(--text-muted);">{{ ev.description }}</p>
+            {% endif %}
+
+            <div class="event-card-meta">
+              <div><strong>Date:</strong> {{ ev.formatted_date }}</div>
+              <div><strong>Time:</strong> {{ ev.formatted_time }}</div>
+              <div><strong>Venue:</strong> {{ ev.venue }}</div>
+            </div>
+          </div>
+
+          <div>
+            {% if ev.is_registerable %}
+              <a href="{{ url_for('event_register', slug=ev.slug) }}" class="btn btn-primary btn-block">
+                Register for Event
+              </a>
+            {% else %}
+              <a href="{{ url_for('event_register', slug=ev.slug) }}" class="btn btn-outline btn-block">
+                View Event Details
+              </a>
+            {% endif %}
+          </div>
+        </article>
+      {% endfor %}
+    </div>
+  {% else %}
+    <div class="card">
+      <div class="card-body" style="text-align:center;padding:44px 20px;">
+        <h2 style="margin:0 0 8px;color:var(--navy);">No Open Events Available</h2>
+        <p style="margin:0 0 18px;color:var(--text-muted);">
+          There are currently no published events open for registration. Organizers can create and publish events from the Admin Portal.
+        </p>
+        <a href="{{ url_for('admin_login') }}" class="btn btn-navy">Sign In to Admin Portal</a>
+      </div>
+    </div>
+  {% endif %}
+</main>
+
+<footer class="public-footer">
+  <strong>Evesy</strong> &mdash; Every Event, Easily. &bull; Multi-Event Registration &amp; Attendance System
+</footer>
+{% endblock %}

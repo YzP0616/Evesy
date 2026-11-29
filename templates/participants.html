@@ -7,15 +7,26 @@
 <div class="card">
   <div class="card-header">
     <div>
-      <h2 class="card-title">Registered Participants ({{ total_count }})</h2>
-      <p class="card-subtitle">Search, filter, inspect QR tickets, and track check-in status</p>
+      <h2 class="card-title">
+        {% if selected_event %}{{ selected_event.name }} &mdash; {% endif %}Registered Participants ({{ total_count }})
+      </h2>
+      <p class="card-subtitle">Search, filter by event or status, inspect QR tickets, and track check-in status</p>
     </div>
-    <a href="{{ url_for('admin_export', status=status, q=search) }}" class="btn btn-outline btn-sm">Export Filtered CSV</a>
+    <a href="{{ url_for('admin_export', event_id=selected_event.id if selected_event else 'all', status=status, q=search, report_type='registrations') }}" class="btn btn-outline btn-sm">Export Filtered CSV</a>
   </div>
 
   <div class="card-body">
     <form method="GET" action="{{ url_for('admin_participants') }}" class="toolbar">
       <div class="filter-group">
+        <select name="event_id" class="form-control" style="width:auto;min-width:200px;" aria-label="Filter by event">
+          <option value="all" {% if not selected_event %}selected{% endif %}>All Events</option>
+          {% for ev in events %}
+            <option value="{{ ev.id }}" {% if selected_event and selected_event.id == ev.id %}selected{% endif %}>
+              {{ ev.name }} ({{ ev.event_date }})
+            </option>
+          {% endfor %}
+        </select>
+
         <input
           type="search"
           name="q"
@@ -24,12 +35,12 @@
           placeholder="Search name, email, ID, organization..."
           aria-label="Search participants"
         >
-        <select name="status" class="form-control" style="width:auto;min-width:170px;" aria-label="Filter by attendance status">
+        <select name="status" class="form-control" style="width:auto;min-width:160px;" aria-label="Filter by attendance status">
           <option value="all" {% if status == 'all' %}selected{% endif %}>All Statuses</option>
           <option value="checked_in" {% if status == 'checked_in' %}selected{% endif %}>Checked In</option>
           <option value="not_checked_in" {% if status == 'not_checked_in' %}selected{% endif %}>Not Checked In</option>
         </select>
-        <select name="sort" class="form-control" style="width:auto;min-width:170px;" aria-label="Sort participants">
+        <select name="sort" class="form-control" style="width:auto;min-width:160px;" aria-label="Sort participants">
           <option value="newest" {% if sort == 'newest' %}selected{% endif %}>Newest Registered</option>
           <option value="oldest" {% if sort == 'oldest' %}selected{% endif %}>Oldest Registered</option>
           <option value="name_asc" {% if sort == 'name_asc' %}selected{% endif %}>Name (A–Z)</option>
@@ -37,7 +48,7 @@
           <option value="checkin_desc" {% if sort == 'checkin_desc' %}selected{% endif %}>Latest Check-In</option>
         </select>
         <button type="submit" class="btn btn-primary">Apply</button>
-        {% if search or status != 'all' or sort != 'newest' %}
+        {% if search or status != 'all' or sort != 'newest' or selected_event %}
           <a href="{{ url_for('admin_participants') }}" class="btn btn-outline">Reset</a>
         {% endif %}
       </div>
@@ -48,6 +59,7 @@
         <thead>
           <tr>
             <th>Registration ID</th>
+            <th>Event</th>
             <th>Full Name</th>
             <th>Email Address</th>
             <th>Organization</th>
@@ -63,6 +75,11 @@
             {% for p in participants %}
               <tr>
                 <td class="mono">{{ p.registration_id }}</td>
+                <td>
+                  <a href="{{ url_for('admin_event_detail', event_id=p.event_id) }}" style="font-weight:600;color:var(--blue);">
+                    {{ p.event_name }}
+                  </a>
+                </td>
                 <td style="font-weight:600;color:var(--navy);">{{ p.full_name }}</td>
                 <td>{{ p.email }}</td>
                 <td>{{ p.organization }}</td>
@@ -82,6 +99,7 @@
                       type="button"
                       class="btn btn-outline btn-sm view-participant-btn"
                       data-reg-id="{{ p.registration_id }}"
+                      data-event-name="{{ p.event_name }}"
                       data-name="{{ p.full_name }}"
                       data-email="{{ p.email }}"
                       data-org="{{ p.organization }}"
@@ -104,8 +122,8 @@
             {% endfor %}
           {% else %}
             <tr>
-              <td colspan="9" style="text-align:center;padding:32px;color:var(--text-subtle);">
-                No participants match the current search or filter criteria.
+              <td colspan="10" style="text-align:center;padding:32px;color:var(--text-subtle);">
+                No participants match the current event, search, or filter criteria.
               </td>
             </tr>
           {% endif %}
@@ -117,10 +135,10 @@
       <div>Page <strong>{{ page }}</strong> of <strong>{{ total_pages }}</strong> ({{ total_count }} total)</div>
       <div class="pagination-controls">
         {% if page > 1 %}
-          <a href="{{ url_for('admin_participants', q=search, status=status, sort=sort, page=page-1) }}" class="btn btn-outline btn-sm">Previous</a>
+          <a href="{{ url_for('admin_participants', event_id=selected_event.id if selected_event else 'all', q=search, status=status, sort=sort, page=page-1) }}" class="btn btn-outline btn-sm">Previous</a>
         {% endif %}
         {% if page < total_pages %}
-          <a href="{{ url_for('admin_participants', q=search, status=status, sort=sort, page=page+1) }}" class="btn btn-outline btn-sm">Next</a>
+          <a href="{{ url_for('admin_participants', event_id=selected_event.id if selected_event else 'all', q=search, status=status, sort=sort, page=page+1) }}" class="btn btn-outline btn-sm">Next</a>
         {% endif %}
       </div>
     </div>
@@ -144,6 +162,8 @@
       </div>
 
       <dl class="detail-list">
+        <dt>Event</dt>
+        <dd id="modalEventName"></dd>
         <dt>Full Name</dt>
         <dd id="modalName"></dd>
         <dt>Email</dt>
@@ -185,6 +205,7 @@
     document.querySelectorAll('.view-participant-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
         document.getElementById('modalRegId').textContent = btn.dataset.regId;
+        document.getElementById('modalEventName').textContent = btn.dataset.eventName;
         document.getElementById('modalName').textContent = btn.dataset.name;
         document.getElementById('modalEmail').textContent = btn.dataset.email;
         document.getElementById('modalOrg').textContent = btn.dataset.org;

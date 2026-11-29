@@ -2,6 +2,7 @@
   const csrfMeta = document.querySelector('meta[name="csrf-token"]');
   const csrfToken = csrfMeta ? csrfMeta.getAttribute('content') : '';
 
+  const eventSelect = document.getElementById('eventSelect');
   const cameraSelect = document.getElementById('cameraSelect');
   const startBtn = document.getElementById('startScanBtn');
   const stopBtn = document.getElementById('stopScanBtn');
@@ -14,6 +15,7 @@
   const resultTitle = document.getElementById('resultTitle');
   const resultMessage = document.getElementById('resultMessage');
   const detailsEl = document.getElementById('participantDetails');
+  const resEvent = document.getElementById('resEvent');
   const resName = document.getElementById('resName');
   const resRegId = document.getElementById('resRegId');
   const resOrg = document.getElementById('resOrg');
@@ -35,6 +37,12 @@
   let lastScannedToken = '';
   let lastScanTimestamp = 0;
   const sessionHistory = [];
+
+  function getSelectedEventId() {
+    if (!eventSelect) return null;
+    const val = parseInt(eventSelect.value, 10);
+    return Number.isNaN(val) ? null : val;
+  }
 
   function showCameraError(msg) {
     if (!msg) {
@@ -58,6 +66,15 @@
     if (livePct) livePct.textContent = stats.attendance_percentage + '%';
   }
 
+  function escapeHtml(str) {
+    return String(str || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
   function addHistoryItem(label, detail, variant) {
     if (sessionHistory.length === 0) {
       scanHistoryList.innerHTML = '';
@@ -78,21 +95,13 @@
       .join('');
   }
 
-  function escapeHtml(str) {
-    return String(str || '')
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#39;');
-  }
-
   function renderResult(stateClass, title, message, participant) {
     resultBox.className = 'scan-result-card ' + stateClass;
     resultTitle.textContent = title;
     resultMessage.textContent = message;
 
     if (participant) {
+      if (resEvent) resEvent.textContent = participant.event_name || '—';
       resName.textContent = participant.full_name;
       resRegId.textContent = participant.registration_id;
       resOrg.textContent = participant.organization;
@@ -105,6 +114,17 @@
   }
 
   async function verifyEndpoint(url, bodyPayload) {
+    const eventId = getSelectedEventId();
+    if (!eventId) {
+      renderResult(
+        'state-error',
+        'No Event Selected',
+        'Please select an event before scanning or checking in participants.',
+        null
+      );
+      return;
+    }
+
     isVerifying = true;
     try {
       const response = await fetch(url, {
@@ -113,7 +133,7 @@
           'Content-Type': 'application/json',
           'X-CSRF-Token': csrfToken,
         },
-        body: JSON.stringify(bodyPayload),
+        body: JSON.stringify(Object.assign({}, bodyPayload, { event_id: eventId })),
       });
 
       const data = await response.json();
@@ -146,6 +166,18 @@
           data.participant.registration_id + ' – Duplicate scan blocked',
           'warning'
         );
+      } else if (data.status === 'wrong_event') {
+        renderResult(
+          'state-error',
+          'Wrong Event Ticket',
+          data.message,
+          data.participant
+        );
+        addHistoryItem(
+          data.participant ? data.participant.full_name : 'Wrong Event',
+          data.message,
+          'error'
+        );
       } else if (data.status === 'invalid') {
         renderResult('state-error', 'Verification Failed', data.message, null);
         addHistoryItem('Unrecognized Ticket', data.message, 'error');
@@ -161,7 +193,7 @@
       renderResult(
         'state-error',
         'Connection Error',
-        'Could not reach the Evesy server to verify this ticket. Please check that the Flask server is running.',
+        'Could not reach the Evesy server to verify this ticket. Please check that the server is running.',
         null
       );
     } finally {
@@ -200,6 +232,10 @@
 
   async function startScanning() {
     if (isScanning) return;
+    if (!getSelectedEventId()) {
+      showCameraError('Please select an event before starting the QR scanner.');
+      return;
+    }
     showCameraError('');
 
     if (typeof Html5Qrcode === 'undefined') {
@@ -233,9 +269,7 @@
           lastScanTimestamp = now;
           verifyEndpoint('/api/verify-qr', { qr_token: decodedText });
         },
-        () => {
-          // Ignore per-frame decode misses while scanning
-        }
+        () => {}
       );
 
       isScanning = true;
@@ -257,7 +291,6 @@
       await html5QrCode.stop();
       await html5QrCode.clear();
     } catch (err) {
-      // Safe fallback if stream already stopped
     } finally {
       isScanning = false;
       startBtn.disabled = false;
