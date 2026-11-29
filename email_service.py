@@ -4,7 +4,13 @@ import smtplib
 import ssl
 from email.message import EmailMessage
 from email.utils import make_msgid
+
 from config import Config
+
+try:
+    import resend
+except ImportError:  # pragma: no cover - optional unless EMAIL_PROVIDER=resend
+    resend = None
 
 
 def _is_smtp_configured():
@@ -16,6 +22,19 @@ def _is_smtp_configured():
     placeholder_users = {"your_email@gmail.com", "example@gmail.com"}
     placeholder_passwords = {"your_gmail_app_password", "your_app_password"}
     if username.lower() in placeholder_users or password in placeholder_passwords:
+        return False
+    return True
+
+
+def _is_resend_configured():
+    """Verify that Resend API key and sender address are configured."""
+    api_key = Config.RESEND_API_KEY
+    sender = Config.EMAIL_FROM
+    if not api_key or not sender:
+        return False
+    if api_key.startswith("re_your_") or "your_resend_api_key" in api_key.lower():
+        return False
+    if "yourdomain.com" in sender.lower() and "resend.dev" not in sender.lower():
         return False
     return True
 
@@ -153,25 +172,8 @@ def _build_confirmation_html(participant, qr_cid):
 """
 
 
-def send_confirmation_email(participant, qr_file_path):
-    """
-    Send an automated confirmation email with the participant's QR ticket.
-
-    Returns (success: bool, status_text: str).
-    Never raises uncaught exceptions so registration remains resilient.
-    """
-    if not _is_smtp_configured():
-        return False, "Failed (SMTP not configured)"
-
-    if not os.path.isfile(qr_file_path):
-        return False, "Failed (QR file missing)"
-
-    msg = EmailMessage()
-    msg["Subject"] = "Your Evesy Registration is Confirmed – Your QR Code Ticket"
-    msg["From"] = f"Evesy Events <{Config.MAIL_USERNAME}>"
-    msg["To"] = participant["email"]
-
-    plain_text = (
+def _build_plain_text(participant):
+    return (
         f"Hello {participant['full_name']},\n\n"
         f"Your registration for {Config.EVENT_NAME} is confirmed!\n\n"
         f"Registration ID: {participant['registration_id']}\n"
@@ -181,14 +183,24 @@ def send_confirmation_email(participant, qr_file_path):
         "Please present the attached QR code ticket at the event check-in counter.\n"
         "Thank you for registering with Evesy — Every Event, Easily.\n"
     )
-    msg.set_content(plain_text)
+
+
+def _send_via_smtp(participant, qr_bytes):
+    """Send confirmation email through Gmail SMTP (local development)."""
+    if not _is_smtp_configured():
+        return False, "Failed (SMTP not configured)"
+
+    msg = EmailMessage()
+    msg["Subject"] = "Your Evesy Registration is Confirmed – Your QR Code Ticket"
+    msg["From"] = Config.EMAIL_FROM or f"Evesy Events <{Config.MAIL_USERNAME}>"
+    msg["To"] = participant["email"]
+    msg.set_content(_build_plain_text(participant))
 
     qr_cid = make_msgid(domain="evesy.local")[1:-1]
     html_body = _build_confirmation_html(participant, qr_cid)
     msg.add_alternative(html_body, subtype="html")
 
-    with open(qr_file_path, "rb") as f:
-        qr_bytes = f.read()
+    ticket_filename = f"{participant['registration_id']}_ticket.png"
 
     # Embed QR image inline for HTML email clients
     msg.get_payload()[1].add_related(
@@ -196,7 +208,7 @@ def send_confirmation_email(participant, qr_file_path):
         maintype="image",
         subtype="png",
         cid=f"<{qr_cid}>",
-        filename=f"{participant['registration_id']}_ticket.png",
+        filename=ticket_filename,
     )
 
     # Also attach the PNG so participants can easily save/download it
@@ -204,7 +216,7 @@ def send_confirmation_email(participant, qr_file_path):
         qr_bytes,
         maintype="image",
         subtype="png",
-        filename=f"{participant['registration_id']}_ticket.png",
+        filename=ticket_filename,
     )
 
     try:
@@ -222,3 +234,74 @@ def send_confirmation_email(participant, qr_file_path):
         return False, f"Failed ({type(exc).__name__})"
     except OSError as exc:
         return False, f"Failed ({type(exc).__name__})"
+
+
+def _send_via_resend(participant, qr_bytes):
+    """Send confirmation email through the Resend HTTPS API (production)."""
+    if resend is None:
+        return False, "Failed (Resend SDK not installed)"
+    if not _is_resend_configured():
+        return False, "Failed (Resend not configured)"
+
+    qr_cid = f"qr-{participant['registration_id'].lower()}"
+    ticket_filename = f"{participant['registration_id']}_ticket.png"
+    html_body = _build_confirmation_html(participant, qr_cid)
+    qr_content = list(qr_bytes)
+
+    resend.api_key = Config.RESEND_API_KEY
+    params = {
+        "from": Config.EMAIL_FROM,
+        "to": [participant["email"]],
+        "subject": "Your Evesy Registration is Confirmed – Your QR Code Ticket",
+        "html": html_body,
+        "text": _build_plain_text(participant),
+        "attachments": [
+            {
+                "content": qr_content,
+                "filename": f"inline_{ticket_filename}",
+                "content_type": "image/png",
+                "content_id": qr_cid,
+            },
+            {
+                "content": qr_content,
+                "filename": ticket_filename,
+                "content_type": "image/png",
+            },
+        ],
+    }
+
+    try:
+        response = resend.Emails.send(params)
+        if isinstance(response, dict) and response.get("id"):
+            return True, "Sent"
+        return False, "Failed (Resend rejected response)"
+    except Exception as exc:
+        return False, f"Failed (Resend {type(exc).__name__})"
+
+
+def send_confirmation_email(participant, qr_file_path=None, qr_bytes=None):
+    """
+    Send an automated confirmation email with the participant's QR ticket.
+    Supports Resend (production) and Gmail SMTP (local development) selected via EMAIL_PROVIDER.
+    Returns (success: bool, status_text: str).
+    """
+    # Prevent duplicate confirmation emails on retried operations
+    if participant.get("email_status") == "Sent":
+        return True, "Sent"
+
+    resolved_bytes = qr_bytes
+    if resolved_bytes is None and qr_file_path:
+        if not os.path.isfile(qr_file_path):
+            return False, "Failed (QR file missing)"
+        with open(qr_file_path, "rb") as f:
+            resolved_bytes = f.read()
+
+    if not resolved_bytes:
+        return False, "Failed (QR data missing)"
+
+    provider = (Config.EMAIL_PROVIDER or "smtp").strip().lower()
+    if provider == "resend":
+        return _send_via_resend(participant, resolved_bytes)
+    if provider == "smtp":
+        return _send_via_smtp(participant, resolved_bytes)
+    return False, f"Failed (Unsupported EMAIL_PROVIDER: {provider})"

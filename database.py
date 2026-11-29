@@ -1,12 +1,77 @@
 import os
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timezone
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
+
 from werkzeug.security import generate_password_hash
+
 from config import Config
 
+try:
+    import psycopg
+    from psycopg.rows import dict_row
+except ImportError:  # pragma: no cover - optional only if driver isn't installed
+    psycopg = None
+    dict_row = None
 
-def get_db_connection(db_path=None):
-    """Create and return a SQLite database connection with row mapping."""
+
+class DuplicateRecordError(Exception):
+    """Raised when inserting a duplicate unique record in SQLite or PostgreSQL."""
+
+
+def _resolve_database_url(db_path=None, database_url=None):
+    """
+    Determine whether to connect to PostgreSQL or local SQLite.
+    If an explicit SQLite db_path is passed without database_url (e.g., isolated tests),
+    SQLite is used even if DATABASE_URL is present in the environment.
+    """
+    if database_url is not None:
+        return database_url.strip()
+    if db_path is not None:
+        return ""
+    return Config.DATABASE_URL
+
+
+def is_postgres(db_path=None, database_url=None):
+    """Return True when the active database backend is PostgreSQL."""
+    url = _resolve_database_url(db_path=db_path, database_url=database_url)
+    return url.startswith("postgres://") or url.startswith("postgresql://")
+
+
+def _prepare_postgres_dsn(database_url):
+    """Normalize postgres:// URLs and enforce SSL for Supabase connections."""
+    dsn = database_url.strip()
+    if dsn.startswith("postgres://"):
+        dsn = "postgresql://" + dsn[len("postgres://"):]
+
+    parsed = urlparse(dsn)
+    query_params = dict(parse_qsl(parsed.query, keep_blank_values=True))
+    if "sslmode" not in query_params:
+        query_params["sslmode"] = "require"
+    new_query = urlencode(query_params)
+    return urlunparse(parsed._replace(query=new_query))
+
+
+def get_db_connection(db_path=None, database_url=None):
+    """
+    Create and return a database connection for either PostgreSQL (Supabase)
+    or local SQLite.
+    """
+    pg_url = _resolve_database_url(db_path=db_path, database_url=database_url)
+    if pg_url.startswith("postgres://") or pg_url.startswith("postgresql://"):
+        if psycopg is None:
+            raise RuntimeError(
+                "psycopg is required for PostgreSQL connections. Install psycopg[binary]."
+            )
+        dsn = _prepare_postgres_dsn(pg_url)
+        # prepare_threshold=None disables prepared statements for Supabase PgBouncer transaction pooler
+        return psycopg.connect(
+            dsn,
+            row_factory=dict_row,
+            prepare_threshold=None,
+            connect_timeout=10,
+        )
+
     path = db_path or Config.DATABASE_PATH
     os.makedirs(os.path.dirname(path), exist_ok=True)
     conn = sqlite3.connect(path, timeout=15)
@@ -16,125 +81,237 @@ def get_db_connection(db_path=None):
 
 
 def current_timestamp():
-    """Return a clean human-readable local timestamp string."""
+    """Return a clean human-readable timestamp string."""
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
 
-def init_db(db_path=None):
-    """Initialize SQLite tables and seed initial admin if environment credentials exist."""
-    conn = get_db_connection(db_path)
+def _now_for_db(use_pg):
+    """Return UTC datetime for PostgreSQL TIMESTAMPTZ or formatted string for SQLite."""
+    if use_pg:
+        return datetime.now(timezone.utc)
+    return current_timestamp()
+
+
+def _normalize_row(row):
+    """Convert SQLite Row or PostgreSQL dict row into a JSON/template-safe dict."""
+    if row is None:
+        return None
+    record = dict(row)
+    for key in ("registration_date", "check_in_time", "created_at"):
+        val = record.get(key)
+        if isinstance(val, datetime):
+            if val.tzinfo is not None:
+                val = val.astimezone()
+            record[key] = val.strftime("%Y-%m-%d %H:%M:%S")
+    return record
+
+
+def _adapt_sql(sql, use_pg):
+    """Translate '?' positional parameters to '%s' when executing on PostgreSQL."""
+    if not use_pg:
+        return sql
+    return sql.replace("?", "%s")
+
+
+def _execute(conn, sql, params=(), use_pg=False):
+    """Execute a parameterized query cleanly across SQLite and psycopg3."""
+    return conn.execute(_adapt_sql(sql, use_pg), params)
+
+
+def _is_integrity_error(exc):
+    """Check whether an exception is a SQLite or PostgreSQL unique/integrity error."""
+    if isinstance(exc, sqlite3.IntegrityError):
+        return True
+    if psycopg is not None and isinstance(exc, psycopg.IntegrityError):
+        return True
+    return False
+
+
+def init_db(db_path=None, database_url=None):
+    """Initialize database tables/indexes and seed initial admin if environment credentials exist."""
+    use_pg = is_postgres(db_path=db_path, database_url=database_url)
+    conn = get_db_connection(db_path=db_path, database_url=database_url)
     try:
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS participants (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                registration_id TEXT NOT NULL UNIQUE,
-                full_name TEXT NOT NULL,
-                email TEXT NOT NULL UNIQUE COLLATE NOCASE,
-                organization TEXT NOT NULL,
-                contact_number TEXT NOT NULL,
-                qr_token TEXT NOT NULL UNIQUE,
-                qr_code_path TEXT NOT NULL,
-                registration_date TEXT NOT NULL,
-                attendance_status TEXT NOT NULL DEFAULT 'Not Checked In',
-                check_in_time TEXT,
-                email_status TEXT NOT NULL DEFAULT 'Pending'
-            );
-            """
-        )
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS admins (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                username TEXT NOT NULL UNIQUE COLLATE NOCASE,
-                password_hash TEXT NOT NULL,
-                created_at TEXT NOT NULL
-            );
-            """
-        )
+        if use_pg:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS participants (
+                    id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+                    registration_id TEXT NOT NULL UNIQUE,
+                    full_name TEXT NOT NULL,
+                    email TEXT NOT NULL,
+                    organization TEXT NOT NULL,
+                    contact_number TEXT NOT NULL,
+                    qr_token TEXT NOT NULL UNIQUE,
+                    qr_code_path TEXT NOT NULL,
+                    registration_date TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    attendance_status TEXT NOT NULL DEFAULT 'Not Checked In',
+                    check_in_time TIMESTAMPTZ,
+                    email_status TEXT NOT NULL DEFAULT 'Pending'
+                );
+                """
+            )
+            conn.execute(
+                """
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_participants_email_lower
+                ON participants (LOWER(email));
+                """
+            )
+            conn.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_participants_attendance_status
+                ON participants (attendance_status);
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS admins (
+                    id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+                    username TEXT NOT NULL,
+                    password_hash TEXT NOT NULL,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                );
+                """
+            )
+            conn.execute(
+                """
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_admins_username_lower
+                ON admins (LOWER(username));
+                """
+            )
+        else:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS participants (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    registration_id TEXT NOT NULL UNIQUE,
+                    full_name TEXT NOT NULL,
+                    email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                    organization TEXT NOT NULL,
+                    contact_number TEXT NOT NULL,
+                    qr_token TEXT NOT NULL UNIQUE,
+                    qr_code_path TEXT NOT NULL,
+                    registration_date TEXT NOT NULL,
+                    attendance_status TEXT NOT NULL DEFAULT 'Not Checked In',
+                    check_in_time TEXT,
+                    email_status TEXT NOT NULL DEFAULT 'Pending'
+                );
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS admins (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                    password_hash TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                """
+            )
         conn.commit()
     finally:
         conn.close()
 
-    seed_initial_admin(db_path)
+    seed_initial_admin(db_path=db_path, database_url=database_url)
 
 
-def seed_initial_admin(db_path=None):
+def seed_initial_admin(db_path=None, database_url=None):
     """Create the initial admin account from environment variables if none exists."""
     username = Config.ADMIN_USERNAME
     password = Config.ADMIN_PASSWORD
     if not username or not password:
         return
 
-    conn = get_db_connection(db_path)
+    use_pg = is_postgres(db_path=db_path, database_url=database_url)
+    conn = get_db_connection(db_path=db_path, database_url=database_url)
     try:
         existing = conn.execute("SELECT COUNT(*) AS cnt FROM admins").fetchone()
         if existing["cnt"] == 0:
             password_hash = generate_password_hash(password)
-            conn.execute(
+            _execute(
+                conn,
                 "INSERT INTO admins (username, password_hash, created_at) VALUES (?, ?, ?)",
-                (username, password_hash, current_timestamp()),
+                (username, password_hash, _now_for_db(use_pg)),
+                use_pg=use_pg,
             )
             conn.commit()
     finally:
         conn.close()
 
 
-def create_or_update_admin(username, password, db_path=None):
+def create_or_update_admin(username, password, db_path=None, database_url=None):
     """Create a new admin user or update an existing admin's password hash."""
+    use_pg = is_postgres(db_path=db_path, database_url=database_url)
     password_hash = generate_password_hash(password)
-    conn = get_db_connection(db_path)
+    conn = get_db_connection(db_path=db_path, database_url=database_url)
     try:
-        existing = conn.execute(
-            "SELECT id FROM admins WHERE username = ?", (username,)
+        existing = _execute(
+            conn,
+            "SELECT id FROM admins WHERE LOWER(username) = LOWER(?)",
+            (username.strip(),),
+            use_pg=use_pg,
         ).fetchone()
         if existing:
-            conn.execute(
+            _execute(
+                conn,
                 "UPDATE admins SET password_hash = ? WHERE id = ?",
                 (password_hash, existing["id"]),
+                use_pg=use_pg,
             )
         else:
-            conn.execute(
+            _execute(
+                conn,
                 "INSERT INTO admins (username, password_hash, created_at) VALUES (?, ?, ?)",
-                (username, password_hash, current_timestamp()),
+                (username.strip(), password_hash, _now_for_db(use_pg)),
+                use_pg=use_pg,
             )
         conn.commit()
     finally:
         conn.close()
 
 
-def get_admin_by_username(username, db_path=None):
-    """Fetch an admin record by username."""
-    conn = get_db_connection(db_path)
+def get_admin_by_username(username, db_path=None, database_url=None):
+    """Fetch an admin record by username (case-insensitive)."""
+    use_pg = is_postgres(db_path=db_path, database_url=database_url)
+    conn = get_db_connection(db_path=db_path, database_url=database_url)
     try:
-        row = conn.execute(
-            "SELECT * FROM admins WHERE username = ?", (username.strip(),)
+        row = _execute(
+            conn,
+            "SELECT * FROM admins WHERE LOWER(username) = LOWER(?)",
+            (username.strip(),),
+            use_pg=use_pg,
         ).fetchone()
-        return dict(row) if row else None
+        return _normalize_row(row)
     finally:
         conn.close()
 
 
-def email_exists(email, db_path=None):
+def email_exists(email, db_path=None, database_url=None):
     """Check whether an email address is already registered (case-insensitive)."""
-    conn = get_db_connection(db_path)
+    use_pg = is_postgres(db_path=db_path, database_url=database_url)
+    conn = get_db_connection(db_path=db_path, database_url=database_url)
     try:
-        row = conn.execute(
+        row = _execute(
+            conn,
             "SELECT 1 FROM participants WHERE LOWER(email) = LOWER(?)",
             (email.strip(),),
+            use_pg=use_pg,
         ).fetchone()
         return row is not None
     finally:
         conn.close()
 
 
-def registration_id_exists(registration_id, db_path=None):
+def registration_id_exists(registration_id, db_path=None, database_url=None):
     """Check whether a registration ID already exists."""
-    conn = get_db_connection(db_path)
+    use_pg = is_postgres(db_path=db_path, database_url=database_url)
+    conn = get_db_connection(db_path=db_path, database_url=database_url)
     try:
-        row = conn.execute(
+        row = _execute(
+            conn,
             "SELECT 1 FROM participants WHERE registration_id = ?",
             (registration_id,),
+            use_pg=use_pg,
         ).fetchone()
         return row is not None
     finally:
@@ -151,132 +328,168 @@ def create_participant(
     qr_code_path,
     email_status="Pending",
     db_path=None,
+    database_url=None,
 ):
-    """Insert a newly registered participant record into SQLite."""
-    conn = get_db_connection(db_path)
-    reg_date = current_timestamp()
+    """Insert a newly registered participant record into SQLite or PostgreSQL."""
+    use_pg = is_postgres(db_path=db_path, database_url=database_url)
+    conn = get_db_connection(db_path=db_path, database_url=database_url)
+    reg_date = _now_for_db(use_pg)
     try:
-        conn.execute(
-            """
-            INSERT INTO participants (
-                registration_id,
-                full_name,
-                email,
-                organization,
-                contact_number,
-                qr_token,
-                qr_code_path,
-                registration_date,
-                attendance_status,
-                check_in_time,
-                email_status
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Not Checked In', NULL, ?)
-            """,
-            (
-                registration_id,
-                full_name,
-                email.lower(),
-                organization,
-                contact_number,
-                qr_token,
-                qr_code_path,
-                reg_date,
-                email_status,
-            ),
-        )
-        conn.commit()
-        row = conn.execute(
+        try:
+            _execute(
+                conn,
+                """
+                INSERT INTO participants (
+                    registration_id,
+                    full_name,
+                    email,
+                    organization,
+                    contact_number,
+                    qr_token,
+                    qr_code_path,
+                    registration_date,
+                    attendance_status,
+                    check_in_time,
+                    email_status
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Not Checked In', NULL, ?)
+                """,
+                (
+                    registration_id,
+                    full_name,
+                    email.lower(),
+                    organization,
+                    contact_number,
+                    qr_token,
+                    qr_code_path,
+                    reg_date,
+                    email_status,
+                ),
+                use_pg=use_pg,
+            )
+            conn.commit()
+        except Exception as exc:
+            conn.rollback()
+            if _is_integrity_error(exc):
+                raise DuplicateRecordError("Duplicate registration detected.") from exc
+            raise
+
+        row = _execute(
+            conn,
             "SELECT * FROM participants WHERE registration_id = ?",
             (registration_id,),
+            use_pg=use_pg,
         ).fetchone()
-        return dict(row) if row else None
+        return _normalize_row(row)
     finally:
         conn.close()
 
 
-def update_email_status(registration_id, email_status, db_path=None):
+def update_email_status(registration_id, email_status, db_path=None, database_url=None):
     """Update the email delivery status for a participant."""
-    conn = get_db_connection(db_path)
+    use_pg = is_postgres(db_path=db_path, database_url=database_url)
+    conn = get_db_connection(db_path=db_path, database_url=database_url)
     try:
-        conn.execute(
+        _execute(
+            conn,
             "UPDATE participants SET email_status = ? WHERE registration_id = ?",
             (email_status, registration_id),
+            use_pg=use_pg,
         )
         conn.commit()
     finally:
         conn.close()
 
 
-def get_participant_by_registration_id(registration_id, db_path=None):
+def get_participant_by_registration_id(registration_id, db_path=None, database_url=None):
     """Retrieve a participant record by registration_id."""
-    conn = get_db_connection(db_path)
+    use_pg = is_postgres(db_path=db_path, database_url=database_url)
+    conn = get_db_connection(db_path=db_path, database_url=database_url)
     try:
-        row = conn.execute(
+        row = _execute(
+            conn,
             "SELECT * FROM participants WHERE UPPER(registration_id) = UPPER(?)",
             (registration_id.strip(),),
+            use_pg=use_pg,
         ).fetchone()
-        return dict(row) if row else None
+        return _normalize_row(row)
     finally:
         conn.close()
 
 
-def get_participant_by_qr_token(qr_token, db_path=None):
+def get_participant_by_qr_token(qr_token, db_path=None, database_url=None):
     """Retrieve a participant record by its unique QR token."""
-    conn = get_db_connection(db_path)
+    use_pg = is_postgres(db_path=db_path, database_url=database_url)
+    conn = get_db_connection(db_path=db_path, database_url=database_url)
     try:
-        row = conn.execute(
+        row = _execute(
+            conn,
             "SELECT * FROM participants WHERE qr_token = ?",
             (qr_token.strip(),),
+            use_pg=use_pg,
         ).fetchone()
-        return dict(row) if row else None
+        return _normalize_row(row)
     finally:
         conn.close()
 
 
-def _perform_atomic_checkin(lookup_column, lookup_value, db_path=None):
+def _perform_atomic_checkin(lookup_column, lookup_value, db_path=None, database_url=None):
     """
-    Atomically verify and check in a participant using SQLite transaction locking.
+    Atomically verify and check in a participant using transaction row locking
+    (BEGIN IMMEDIATE on SQLite, SELECT ... FOR UPDATE on PostgreSQL).
     Returns (status, participant_dict) where status is one of:
     'checked_in', 'already_checked_in', 'not_found'.
     """
-    conn = get_db_connection(db_path)
+    use_pg = is_postgres(db_path=db_path, database_url=database_url)
+    conn = get_db_connection(db_path=db_path, database_url=database_url)
     try:
-        conn.execute("BEGIN IMMEDIATE;")
+        if not use_pg:
+            conn.execute("BEGIN IMMEDIATE;")
+
+        for_update = " FOR UPDATE" if use_pg else ""
         if lookup_column == "registration_id":
-            row = conn.execute(
-                "SELECT * FROM participants WHERE UPPER(registration_id) = UPPER(?)",
+            row = _execute(
+                conn,
+                f"SELECT * FROM participants WHERE UPPER(registration_id) = UPPER(?){for_update}",
                 (lookup_value.strip(),),
+                use_pg=use_pg,
             ).fetchone()
         else:
-            row = conn.execute(
-                "SELECT * FROM participants WHERE qr_token = ?",
+            row = _execute(
+                conn,
+                f"SELECT * FROM participants WHERE qr_token = ?{for_update}",
                 (lookup_value.strip(),),
+                use_pg=use_pg,
             ).fetchone()
 
         if not row:
             conn.rollback()
             return "not_found", None
 
-        participant = dict(row)
+        participant = _normalize_row(row)
         if participant["attendance_status"] == "Checked In":
             conn.rollback()
             return "already_checked_in", participant
 
-        now = current_timestamp()
-        conn.execute(
+        now = _now_for_db(use_pg)
+        _execute(
+            conn,
             """
             UPDATE participants
             SET attendance_status = 'Checked In', check_in_time = ?
             WHERE id = ? AND attendance_status != 'Checked In'
             """,
             (now, participant["id"]),
+            use_pg=use_pg,
         )
         conn.commit()
 
-        updated = conn.execute(
-            "SELECT * FROM participants WHERE id = ?", (participant["id"],)
+        updated = _execute(
+            conn,
+            "SELECT * FROM participants WHERE id = ?",
+            (participant["id"],),
+            use_pg=use_pg,
         ).fetchone()
-        return "checked_in", dict(updated)
+        return "checked_in", _normalize_row(updated)
     except Exception:
         conn.rollback()
         raise
@@ -284,19 +497,23 @@ def _perform_atomic_checkin(lookup_column, lookup_value, db_path=None):
         conn.close()
 
 
-def check_in_by_qr_token(qr_token, db_path=None):
+def check_in_by_qr_token(qr_token, db_path=None, database_url=None):
     """Verify QR token and record attendance if not yet checked in."""
-    return _perform_atomic_checkin("qr_token", qr_token, db_path)
+    return _perform_atomic_checkin(
+        "qr_token", qr_token, db_path=db_path, database_url=database_url
+    )
 
 
-def check_in_by_registration_id(registration_id, db_path=None):
+def check_in_by_registration_id(registration_id, db_path=None, database_url=None):
     """Verify registration ID manually and record attendance if not yet checked in."""
-    return _perform_atomic_checkin("registration_id", registration_id, db_path)
+    return _perform_atomic_checkin(
+        "registration_id", registration_id, db_path=db_path, database_url=database_url
+    )
 
 
-def get_dashboard_stats(db_path=None):
-    """Compute real-time attendance and registration statistics from SQLite."""
-    conn = get_db_connection(db_path)
+def get_dashboard_stats(db_path=None, database_url=None):
+    """Compute real-time attendance and registration statistics from the database."""
+    conn = get_db_connection(db_path=db_path, database_url=database_url)
     try:
         row = conn.execute(
             """
@@ -308,10 +525,10 @@ def get_dashboard_stats(db_path=None):
             FROM participants
             """
         ).fetchone()
-        total = row["total"] or 0
-        checked_in = row["checked_in"] or 0
-        not_checked_in = row["not_checked_in"] or 0
-        emails_sent = row["emails_sent"] or 0
+        total = int(row["total"] or 0)
+        checked_in = int(row["checked_in"] or 0)
+        not_checked_in = int(row["not_checked_in"] or 0)
+        emails_sent = int(row["emails_sent"] or 0)
         attendance_pct = round((checked_in / total) * 100, 1) if total > 0 else 0.0
         return {
             "total": total,
@@ -324,11 +541,13 @@ def get_dashboard_stats(db_path=None):
         conn.close()
 
 
-def get_recent_activity(limit=8, db_path=None):
+def get_recent_activity(limit=8, db_path=None, database_url=None):
     """Return recent registration and check-in events ordered newest first."""
-    conn = get_db_connection(db_path)
+    use_pg = is_postgres(db_path=db_path, database_url=database_url)
+    conn = get_db_connection(db_path=db_path, database_url=database_url)
     try:
-        rows = conn.execute(
+        rows = _execute(
+            conn,
             """
             SELECT
                 registration_id,
@@ -353,17 +572,34 @@ def get_recent_activity(limit=8, db_path=None):
             LIMIT ?
             """,
             (limit,),
+            use_pg=use_pg,
         ).fetchall()
-        return [dict(r) for r in rows]
+        results = []
+        for r in rows:
+            item = dict(r)
+            val = item.get("activity_time")
+            if isinstance(val, datetime):
+                if val.tzinfo is not None:
+                    val = val.astimezone()
+                item["activity_time"] = val.strftime("%Y-%m-%d %H:%M:%S")
+            results.append(item)
+        return results
     finally:
         conn.close()
 
 
 def list_participants(
-    search="", status="all", sort="newest", page=1, per_page=10, db_path=None
+    search="",
+    status="all",
+    sort="newest",
+    page=1,
+    per_page=10,
+    db_path=None,
+    database_url=None,
 ):
     """Query participants with search, status filtering, sorting, and pagination."""
-    conn = get_db_connection(db_path)
+    use_pg = is_postgres(db_path=db_path, database_url=database_url)
+    conn = get_db_connection(db_path=db_path, database_url=database_url)
     try:
         where_clauses = []
         params = []
@@ -371,7 +607,11 @@ def list_participants(
         if search:
             like = f"%{search.strip()}%"
             where_clauses.append(
-                "(registration_id LIKE ? OR full_name LIKE ? OR email LIKE ? OR organization LIKE ? OR contact_number LIKE ?)"
+                "(LOWER(registration_id) LIKE LOWER(?) "
+                "OR LOWER(full_name) LIKE LOWER(?) "
+                "OR LOWER(email) LIKE LOWER(?) "
+                "OR LOWER(organization) LIKE LOWER(?) "
+                "OR LOWER(contact_number) LIKE LOWER(?))"
             )
             params.extend([like, like, like, like, like])
 
@@ -391,30 +631,36 @@ def list_participants(
         }
         order_sql = sort_map.get(sort, "registration_date DESC, id DESC")
 
-        count_row = conn.execute(
-            f"SELECT COUNT(*) AS cnt FROM participants {where_sql}", params
+        count_row = _execute(
+            conn,
+            f"SELECT COUNT(*) AS cnt FROM participants {where_sql}",
+            tuple(params),
+            use_pg=use_pg,
         ).fetchone()
-        total_count = count_row["cnt"]
+        total_count = int(count_row["cnt"] or 0)
 
         offset = max(page - 1, 0) * per_page
-        rows = conn.execute(
+        rows = _execute(
+            conn,
             f"""
             SELECT * FROM participants
             {where_sql}
             ORDER BY {order_sql}
             LIMIT ? OFFSET ?
             """,
-            params + [per_page, offset],
+            tuple(params + [per_page, offset]),
+            use_pg=use_pg,
         ).fetchall()
 
-        return [dict(r) for r in rows], total_count
+        return [_normalize_row(r) for r in rows], total_count
     finally:
         conn.close()
 
 
-def get_attendance_records(status="all", search="", db_path=None):
+def get_attendance_records(status="all", search="", db_path=None, database_url=None):
     """Retrieve attendance records filtered by status and search term."""
-    conn = get_db_connection(db_path)
+    use_pg = is_postgres(db_path=db_path, database_url=database_url)
+    conn = get_db_connection(db_path=db_path, database_url=database_url)
     try:
         where_clauses = []
         params = []
@@ -427,13 +673,17 @@ def get_attendance_records(status="all", search="", db_path=None):
         if search:
             like = f"%{search.strip()}%"
             where_clauses.append(
-                "(registration_id LIKE ? OR full_name LIKE ? OR organization LIKE ? OR email LIKE ?)"
+                "(LOWER(registration_id) LIKE LOWER(?) "
+                "OR LOWER(full_name) LIKE LOWER(?) "
+                "OR LOWER(organization) LIKE LOWER(?) "
+                "OR LOWER(email) LIKE LOWER(?))"
             )
             params.extend([like, like, like, like])
 
         where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
 
-        rows = conn.execute(
+        rows = _execute(
+            conn,
             f"""
             SELECT * FROM participants
             {where_sql}
@@ -442,8 +692,19 @@ def get_attendance_records(status="all", search="", db_path=None):
                 check_in_time DESC,
                 registration_date DESC
             """,
-            params,
+            tuple(params),
+            use_pg=use_pg,
         ).fetchall()
-        return [dict(r) for r in rows]
+        return [_normalize_row(r) for r in rows]
+    finally:
+        conn.close()
+
+
+def check_db_health(db_path=None, database_url=None):
+    """Execute a lightweight connectivity check for the /health endpoint."""
+    conn = get_db_connection(db_path=db_path, database_url=database_url)
+    try:
+        conn.execute("SELECT 1").fetchone()
+        return True
     finally:
         conn.close()

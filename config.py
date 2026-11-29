@@ -6,13 +6,25 @@ BASE_DIR = os.path.abspath(os.path.dirname(__file__))
 load_dotenv(os.path.join(BASE_DIR, ".env"))
 
 
+def _is_production_env():
+    app_env = os.getenv("APP_ENV", "").strip().lower()
+    if app_env:
+        return app_env == "production"
+    return os.getenv("VERCEL") == "1"
+
+
 class Config:
     """Application configuration loaded from environment variables."""
 
     BASE_DIR = BASE_DIR
-    SECRET_KEY = os.getenv("SECRET_KEY") or secrets.token_hex(32)
+    APP_ENV = os.getenv("APP_ENV", "production" if _is_production_env() else "development").strip().lower()
+    IS_PRODUCTION = _is_production_env()
 
-    # Storage paths
+    SECRET_KEY = os.getenv("SECRET_KEY", "").strip() or secrets.token_hex(32)
+    HAS_EXPLICIT_SECRET_KEY = bool(os.getenv("SECRET_KEY", "").strip())
+
+    # Database Selection: PostgreSQL (Supabase) when DATABASE_URL is set, else local SQLite
+    DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
     DATABASE_DIR = os.path.join(BASE_DIR, "database")
     DATABASE_PATH = os.path.join(DATABASE_DIR, "event_registration.db")
     QR_CODES_DIR = os.path.join(BASE_DIR, "static", "qr_codes")
@@ -20,8 +32,18 @@ class Config:
     # Cookie & Session Security
     SESSION_COOKIE_HTTPONLY = True
     SESSION_COOKIE_SAMESITE = "Lax"
+    SESSION_COOKIE_SECURE = IS_PRODUCTION
+    PREFERRED_URL_SCHEME = "https" if IS_PRODUCTION else "http"
 
-    # Gmail SMTP Configuration
+    # Email Provider Selection: 'smtp' (local Gmail) or 'resend' (production)
+    EMAIL_PROVIDER = os.getenv(
+        "EMAIL_PROVIDER",
+        "resend" if (IS_PRODUCTION or os.getenv("RESEND_API_KEY", "").strip()) else "smtp",
+    ).strip().lower()
+    RESEND_API_KEY = os.getenv("RESEND_API_KEY", "").strip()
+    EMAIL_FROM = os.getenv("EMAIL_FROM", "").strip()
+
+    # Gmail SMTP Configuration (Local Development)
     MAIL_SERVER = os.getenv("MAIL_SERVER", "smtp.gmail.com")
     MAIL_PORT = int(os.getenv("MAIL_PORT", "587"))
     MAIL_USERNAME = os.getenv("MAIL_USERNAME", "").strip()

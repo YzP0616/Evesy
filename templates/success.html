@@ -54,7 +54,7 @@
             Official Event Check-In Pass
           </p>
           <img
-            src="{{ url_for('static', filename=ticket.qr_code_path) }}"
+            src="{{ url_for('qr_image', registration_id=ticket.registration_id) }}"
             alt="QR Code Ticket for {{ ticket.registration_id }}"
           >
           <div style="margin-bottom:6px;font-size:0.82rem;color:var(--text-subtle);">Registration ID</div>

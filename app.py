@@ -7,7 +7,6 @@ import math
 import os
 import re
 import secrets
-import sqlite3
 from functools import wraps
 
 from flask import (
@@ -23,6 +22,7 @@ from flask import (
     session,
     url_for,
 )
+from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.security import check_password_hash
 
 import database
@@ -38,22 +38,55 @@ def create_app(test_config=None):
     """Application factory for the Evesy Event Registration & Attendance System."""
     app = Flask(__name__)
     app.config.from_object(Config)
+    app.debug = False
 
     if test_config:
         app.config.update(test_config)
 
-    os.makedirs(app.config["QR_CODES_DIR"], exist_ok=True)
-    database.init_db(app.config["DATABASE_PATH"])
+    # Trust reverse-proxy headers (Vercel HTTPS termination)
+    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
 
     def get_db_path():
+        if test_config and "DATABASE_PATH" in test_config and "DATABASE_URL" not in test_config:
+            return app.config["DATABASE_PATH"]
+        if database.is_postgres(database_url=app.config.get("DATABASE_URL")):
+            return None
         return app.config["DATABASE_PATH"]
+
+    def get_database_url():
+        if test_config and "DATABASE_PATH" in test_config and "DATABASE_URL" not in test_config:
+            return ""
+        return app.config.get("DATABASE_URL", "")
 
     def get_qr_dir():
         return app.config["QR_CODES_DIR"]
 
+    use_pg = database.is_postgres(db_path=get_db_path(), database_url=get_database_url())
+
+    if app.config.get("IS_PRODUCTION") and not app.config.get("HAS_EXPLICIT_SECRET_KEY"):
+        app.logger.warning(
+            "SECRET_KEY is not set in production. Sessions will not persist across serverless instances."
+        )
+
+    if not use_pg:
+        os.makedirs(app.config["QR_CODES_DIR"], exist_ok=True)
+        database.init_db(db_path=get_db_path(), database_url="")
+    else:
+        try:
+            database.init_db(database_url=get_database_url())
+        except Exception as exc:
+            app.logger.warning("Deferred PostgreSQL init during startup: %s", type(exc).__name__)
+
     # ------------------------------------------------------------------
-    # CSRF Protection & Template Context
+    # Security Headers, CSRF Protection & Template Context
     # ------------------------------------------------------------------
+    @app.after_request
+    def apply_security_headers(response):
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+        return response
+
     def get_csrf_token():
         if "_csrf_token" not in session:
             session["_csrf_token"] = secrets.token_urlsafe(32)
@@ -185,17 +218,32 @@ def create_app(test_config=None):
         }
 
     # ------------------------------------------------------------------
-    # Public Routes
+    # Health Check & Public Routes
     # ------------------------------------------------------------------
+    @app.route("/health", methods=["GET"])
+    def health_check():
+        db_path = get_db_path()
+        db_url = get_database_url()
+        backend = "postgresql" if database.is_postgres(db_path=db_path, database_url=db_url) else "sqlite"
+        try:
+            database.check_db_health(db_path=db_path, database_url=db_url)
+            return jsonify({"status": "ok", "database": "ok", "backend": backend}), 200
+        except Exception:
+            return jsonify({"status": "degraded", "database": "error", "backend": backend}), 503
+
     @app.route("/", methods=["GET"])
     def register_page():
         return render_template("register.html", form_data={}, errors={})
 
     @app.route("/register", methods=["POST"])
     def register_submit():
+        db_path = get_db_path()
+        db_url = get_database_url()
         cleaned, errors = validate_registration_input(request.form)
 
-        if not errors and database.email_exists(cleaned["email"], db_path=get_db_path()):
+        if not errors and database.email_exists(
+            cleaned["email"], db_path=db_path, database_url=db_url
+        ):
             errors["email"] = (
                 "This email address is already registered for the event."
             )
@@ -212,14 +260,21 @@ def create_app(test_config=None):
 
         # Generate unique registration ID and cryptographically random QR token
         registration_id = qr_generator.generate_registration_id()
-        while database.registration_id_exists(registration_id, db_path=get_db_path()):
+        while database.registration_id_exists(
+            registration_id, db_path=db_path, database_url=db_url
+        ):
             registration_id = qr_generator.generate_registration_id()
 
         qr_token = qr_generator.generate_qr_token()
+        qr_bytes = qr_generator.generate_qr_bytes(qr_token)
+
+        # Persist PNG to local disk only in local non-serverless development
+        save_local_qr = not (app.config.get("IS_PRODUCTION") or os.getenv("VERCEL") == "1")
         qr_rel_path = qr_generator.generate_qr_code(
             qr_token=qr_token,
             registration_id=registration_id,
             output_dir=get_qr_dir(),
+            save_to_disk=save_local_qr,
         )
 
         try:
@@ -232,13 +287,14 @@ def create_app(test_config=None):
                 qr_token=qr_token,
                 qr_code_path=qr_rel_path,
                 email_status="Pending",
-                db_path=get_db_path(),
+                db_path=db_path,
+                database_url=db_url,
             )
-        except sqlite3.IntegrityError:
-            # Remove generated file if DB rejected duplicate
-            orphan_file = os.path.join(app.static_folder, qr_rel_path)
-            if os.path.isfile(orphan_file):
-                os.remove(orphan_file)
+        except database.DuplicateRecordError:
+            if save_local_qr:
+                orphan_file = os.path.join(app.static_folder, qr_rel_path)
+                if os.path.isfile(orphan_file):
+                    os.remove(orphan_file)
             errors["email"] = "This email address is already registered for the event."
             return (
                 render_template(
@@ -249,13 +305,12 @@ def create_app(test_config=None):
                 409,
             )
 
-        # Trigger automated confirmation email (registration succeeds even if SMTP fails)
-        qr_abs_path = os.path.join(app.static_folder, qr_rel_path)
+        # Trigger automated confirmation email using in-memory QR PNG bytes
         email_ok, email_status = email_service.send_confirmation_email(
-            participant, qr_abs_path
+            participant, qr_bytes=qr_bytes
         )
         database.update_email_status(
-            registration_id, email_status, db_path=get_db_path()
+            registration_id, email_status, db_path=db_path, database_url=db_url
         )
 
         session["last_email_status"] = email_status
@@ -265,7 +320,7 @@ def create_app(test_config=None):
     @app.route("/success/<registration_id>", methods=["GET"])
     def registration_success(registration_id):
         participant = database.get_participant_by_registration_id(
-            registration_id, db_path=get_db_path()
+            registration_id, db_path=get_db_path(), database_url=get_database_url()
         )
         if not participant:
             abort(404)
@@ -280,20 +335,35 @@ def create_app(test_config=None):
         }
         return render_template("success.html", ticket=ticket)
 
-    @app.route("/download-qr/<registration_id>", methods=["GET"])
-    def download_qr(registration_id):
+    @app.route("/qr-image/<registration_id>", methods=["GET"])
+    def qr_image(registration_id):
+        """Render the participant's QR PNG in memory from its stored token."""
         participant = database.get_participant_by_registration_id(
-            registration_id, db_path=get_db_path()
+            registration_id, db_path=get_db_path(), database_url=get_database_url()
         )
         if not participant:
             abort(404)
 
-        qr_abs_path = os.path.join(app.static_folder, participant["qr_code_path"])
-        if not os.path.isfile(qr_abs_path):
+        qr_bytes = qr_generator.generate_qr_bytes(participant["qr_token"])
+        response = send_file(
+            io.BytesIO(qr_bytes),
+            mimetype="image/png",
+            download_name=f"{participant['registration_id']}.png",
+        )
+        response.headers["Cache-Control"] = "private, max-age=300"
+        return response
+
+    @app.route("/download-qr/<registration_id>", methods=["GET"])
+    def download_qr(registration_id):
+        participant = database.get_participant_by_registration_id(
+            registration_id, db_path=get_db_path(), database_url=get_database_url()
+        )
+        if not participant:
             abort(404)
 
+        qr_bytes = qr_generator.generate_qr_bytes(participant["qr_token"])
         return send_file(
-            qr_abs_path,
+            io.BytesIO(qr_bytes),
             mimetype="image/png",
             as_attachment=True,
             download_name=f"Evesy_Ticket_{participant['registration_id']}.png",
@@ -315,7 +385,9 @@ def create_app(test_config=None):
                 flash("Please enter both username and password.", "error")
                 return render_template("login.html", username=username), 400
 
-            admin = database.get_admin_by_username(username, db_path=get_db_path())
+            admin = database.get_admin_by_username(
+                username, db_path=get_db_path(), database_url=get_database_url()
+            )
             if not admin or not check_password_hash(admin["password_hash"], password):
                 flash("Invalid username or password.", "error")
                 return render_template("login.html", username=username), 401
@@ -345,8 +417,12 @@ def create_app(test_config=None):
     @app.route("/admin/dashboard", methods=["GET"])
     @admin_required
     def admin_dashboard():
-        stats = database.get_dashboard_stats(db_path=get_db_path())
-        recent_activity = database.get_recent_activity(limit=8, db_path=get_db_path())
+        stats = database.get_dashboard_stats(
+            db_path=get_db_path(), database_url=get_database_url()
+        )
+        recent_activity = database.get_recent_activity(
+            limit=8, db_path=get_db_path(), database_url=get_database_url()
+        )
         return render_template(
             "dashboard.html",
             stats=stats,
@@ -372,6 +448,7 @@ def create_app(test_config=None):
             page=page,
             per_page=per_page,
             db_path=get_db_path(),
+            database_url=get_database_url(),
         )
         total_pages = max(math.ceil(total_count / per_page), 1)
         if page > total_pages:
@@ -383,6 +460,7 @@ def create_app(test_config=None):
                 page=page,
                 per_page=per_page,
                 db_path=get_db_path(),
+                database_url=get_database_url(),
             )
 
         return render_template(
@@ -399,7 +477,9 @@ def create_app(test_config=None):
     @app.route("/admin/scanner", methods=["GET"])
     @admin_required
     def admin_scanner():
-        stats = database.get_dashboard_stats(db_path=get_db_path())
+        stats = database.get_dashboard_stats(
+            db_path=get_db_path(), database_url=get_database_url()
+        )
         return render_template("scanner.html", stats=stats)
 
     @app.route("/admin/attendance", methods=["GET"])
@@ -408,9 +488,14 @@ def create_app(test_config=None):
         status = request.args.get("status", "all").strip()
         search = request.args.get("q", "").strip()
         records = database.get_attendance_records(
-            status=status, search=search, db_path=get_db_path()
+            status=status,
+            search=search,
+            db_path=get_db_path(),
+            database_url=get_database_url(),
         )
-        stats = database.get_dashboard_stats(db_path=get_db_path())
+        stats = database.get_dashboard_stats(
+            db_path=get_db_path(), database_url=get_database_url()
+        )
         return render_template(
             "attendance.html",
             records=records,
@@ -425,7 +510,10 @@ def create_app(test_config=None):
         status = request.args.get("status", "all").strip()
         search = request.args.get("q", "").strip()
         records = database.get_attendance_records(
-            status=status, search=search, db_path=get_db_path()
+            status=status,
+            search=search,
+            db_path=get_db_path(),
+            database_url=get_database_url(),
         )
 
         output = io.StringIO()
@@ -491,9 +579,10 @@ def create_app(test_config=None):
 
         try:
             result_status, participant = database.check_in_by_qr_token(
-                qr_token, db_path=get_db_path()
+                qr_token, db_path=get_db_path(), database_url=get_database_url()
             )
         except Exception:
+            app.logger.exception("Database error during QR check-in")
             return (
                 jsonify(
                     {
@@ -515,7 +604,9 @@ def create_app(test_config=None):
                 404,
             )
 
-        stats = database.get_dashboard_stats(db_path=get_db_path())
+        stats = database.get_dashboard_stats(
+            db_path=get_db_path(), database_url=get_database_url()
+        )
 
         if result_status == "already_checked_in":
             return (
@@ -561,9 +652,10 @@ def create_app(test_config=None):
 
         try:
             result_status, participant = database.check_in_by_registration_id(
-                registration_id, db_path=get_db_path()
+                registration_id, db_path=get_db_path(), database_url=get_database_url()
             )
         except Exception:
+            app.logger.exception("Database error during manual check-in")
             return (
                 jsonify(
                     {
@@ -585,7 +677,9 @@ def create_app(test_config=None):
                 404,
             )
 
-        stats = database.get_dashboard_stats(db_path=get_db_path())
+        stats = database.get_dashboard_stats(
+            db_path=get_db_path(), database_url=get_database_url()
+        )
 
         if result_status == "already_checked_in":
             return (

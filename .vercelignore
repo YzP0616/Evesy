@@ -1,0 +1,14 @@
+# Exclude local-only environments, tests, secrets, and mutable local storage from Vercel bundles
+venv/
+__pycache__/
+*.pyc
+.git/
+.gitignore
+.env
+.env.*
+!.env.example
+database/*.db
+database/*.db-journal
+database/*.db-wal
+static/qr_codes/*.png
+tests/

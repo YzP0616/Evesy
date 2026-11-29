@@ -90,7 +90,7 @@
                       data-status="{{ p.attendance_status }}"
                       data-checkin="{{ p.check_in_time or 'Not yet checked in' }}"
                       data-email-status="{{ p.email_status }}"
-                      data-qr-url="{{ url_for('static', filename=p.qr_code_path) }}"
+                      data-qr-url="{{ url_for('qr_image', registration_id=p.registration_id) }}"
                       data-download-url="{{ url_for('download_qr', registration_id=p.registration_id) }}"
                     >
                       Details / QR
