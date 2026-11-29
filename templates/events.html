@@ -1,0 +1,105 @@
+{% extends "base.html" %}
+{% set is_admin_page = True %}
+{% block title %}Events Management – Evesy{% endblock %}
+{% block page_heading %}Events Management{% endblock %}
+
+{% block admin_content %}
+<div class="card">
+  <div class="card-header">
+    <div>
+      <h2 class="card-title">All Events ({{ events|length }})</h2>
+      <p class="card-subtitle">Create, publish, close registration, and inspect event-specific attendance</p>
+    </div>
+    <a href="{{ url_for('admin_event_create') }}" class="btn btn-primary">+ Create New Event</a>
+  </div>
+
+  <div class="card-body">
+    {% if events %}
+      <div class="table-responsive">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Event Name</th>
+              <th>Date &amp; Time</th>
+              <th>Venue</th>
+              <th>Status</th>
+              <th>Registrations</th>
+              <th>Checked In</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for ev in events %}
+              <tr>
+                <td>
+                  <a href="{{ url_for('admin_event_detail', event_id=ev.id) }}" style="font-weight:700;color:var(--navy);">
+                    {{ ev.name }}
+                  </a>
+                  <div style="font-size:0.78rem;color:var(--text-subtle);">/events/{{ ev.slug }}/register</div>
+                </td>
+                <td style="white-space:nowrap;">
+                  <div>{{ ev.formatted_date }}</div>
+                  <div style="font-size:0.78rem;color:var(--text-subtle);">{{ ev.formatted_time }}</div>
+                </td>
+                <td>{{ ev.venue }}</td>
+                <td>
+                  {% if ev.status == 'open' and not ev.is_past and not ev.is_full %}
+                    <span class="badge badge-success">Open</span>
+                  {% elif ev.status == 'open' and ev.is_full %}
+                    <span class="badge badge-error">Full</span>
+                  {% elif ev.status == 'open' and ev.is_past %}
+                    <span class="badge badge-neutral">Past</span>
+                  {% elif ev.status == 'closed' %}
+                    <span class="badge badge-warning">Closed</span>
+                  {% else %}
+                    <span class="badge badge-neutral">Draft</span>
+                  {% endif %}
+                </td>
+                <td>
+                  <strong>{{ ev.registered_count }}</strong>
+                  {% if ev.capacity is not none %}
+                    <span style="color:var(--text-subtle);">/ {{ ev.capacity }}</span>
+                  {% else %}
+                    <span style="color:var(--text-subtle);font-size:0.78rem;">(Unlimited)</span>
+                  {% endif %}
+                </td>
+                <td>
+                  <strong>{{ ev.checked_in_count }}</strong>
+                  <span style="color:var(--text-subtle);font-size:0.8rem;">({{ ev.attendance_percentage }}%)</span>
+                </td>
+                <td style="white-space:nowrap;">
+                  <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                    <a href="{{ url_for('admin_event_detail', event_id=ev.id) }}" class="btn btn-outline btn-sm">Details</a>
+                    <a href="{{ url_for('admin_event_edit', event_id=ev.id) }}" class="btn btn-outline btn-sm">Edit</a>
+                    <a href="{{ url_for('admin_participants', event_id=ev.id) }}" class="btn btn-outline btn-sm">Participants</a>
+                    <a href="{{ url_for('admin_scanner', event_id=ev.id) }}" class="btn btn-primary btn-sm">Scan</a>
+
+                    {% if ev.status != 'open' %}
+                      <form method="POST" action="{{ url_for('admin_event_status', event_id=ev.id) }}" style="display:inline;">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                        <input type="hidden" name="status" value="open">
+                        <button type="submit" class="btn btn-success btn-sm">Open</button>
+                      </form>
+                    {% else %}
+                      <form method="POST" action="{{ url_for('admin_event_status', event_id=ev.id) }}" style="display:inline;">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                        <input type="hidden" name="status" value="closed">
+                        <button type="submit" class="btn btn-outline btn-sm">Close</button>
+                      </form>
+                    {% endif %}
+                  </div>
+                </td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    {% else %}
+      <div style="text-align:center;padding:36px 16px;color:var(--text-subtle);">
+        <p style="margin:0 0 14px;">No events created yet. Create your first event to open public registrations.</p>
+        <a href="{{ url_for('admin_event_create') }}" class="btn btn-primary">+ Create First Event</a>
+      </div>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

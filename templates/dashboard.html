@@ -4,6 +4,35 @@
 {% block page_heading %}Evesy Admin Dashboard{% endblock %}
 
 {% block admin_content %}
+<!-- Scope Filter Bar -->
+<div class="card" style="margin-bottom:20px;">
+  <div class="card-body" style="padding:14px 20px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+    <div>
+      <strong style="color:var(--navy);">{{ selected_event.name if selected_event else 'All Events Overview' }}</strong>
+      <div style="font-size:0.82rem;color:var(--text-subtle);">
+        {% if selected_event %}
+          {{ selected_event.formatted_date }} &bull; {{ selected_event.formatted_time }} &bull; {{ selected_event.venue }}
+        {% else %}
+          {{ stats.total_events }} total events ({{ stats.open_events }} open, {{ stats.closed_events }} closed, {{ stats.draft_events }} draft)
+        {% endif %}
+      </div>
+    </div>
+
+    <form method="GET" action="{{ url_for('admin_dashboard') }}" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+      <select name="event_id" class="form-control" style="width:auto;min-width:230px;" aria-label="Filter dashboard by event" onchange="this.form.submit()">
+        <option value="all" {% if not selected_event %}selected{% endif %}>All Events Combined</option>
+        {% for ev in events %}
+          <option value="{{ ev.id }}" {% if selected_event and selected_event.id == ev.id %}selected{% endif %}>
+            {{ ev.name }} ({{ ev.event_date }})
+          </option>
+        {% endfor %}
+      </select>
+      <noscript><button type="submit" class="btn btn-primary btn-sm">Apply</button></noscript>
+      <a href="{{ url_for('admin_events') }}" class="btn btn-outline btn-sm">Manage Events</a>
+    </form>
+  </div>
+</div>
+
 <div class="stats-grid">
   <div class="stat-card">
     <div>
@@ -46,15 +75,82 @@
   </div>
 </div>
 
+<!-- Events Summary Table -->
+<section class="card" style="margin-bottom:20px;">
+  <div class="card-header">
+    <div>
+      <h2 class="card-title">Events Overview</h2>
+      <p class="card-subtitle">Manage event schedules, capacities, and event-specific attendance</p>
+    </div>
+    <a href="{{ url_for('admin_event_create') }}" class="btn btn-primary btn-sm">+ Create Event</a>
+  </div>
+  <div class="card-body">
+    {% if events %}
+      <div class="table-responsive">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Event</th>
+              <th>Date</th>
+              <th>Status</th>
+              <th>Registered</th>
+              <th>Checked In</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for ev in events %}
+              <tr>
+                <td>
+                  <a href="{{ url_for('admin_event_detail', event_id=ev.id) }}" style="font-weight:700;color:var(--navy);">{{ ev.name }}</a>
+                  <div style="font-size:0.78rem;color:var(--text-subtle);">{{ ev.venue }}</div>
+                </td>
+                <td style="white-space:nowrap;">{{ ev.formatted_date }}</td>
+                <td>
+                  {% if ev.status == 'open' and not ev.is_past and not ev.is_full %}
+                    <span class="badge badge-success">Open</span>
+                  {% elif ev.status == 'open' and ev.is_full %}
+                    <span class="badge badge-error">Full</span>
+                  {% elif ev.status == 'closed' %}
+                    <span class="badge badge-warning">Closed</span>
+                  {% else %}
+                    <span class="badge badge-neutral">{{ ev.status|capitalize }}</span>
+                  {% endif %}
+                </td>
+                <td>
+                  {{ ev.registered_count }}{% if ev.capacity is not none %} / {{ ev.capacity }}{% endif %}
+                </td>
+                <td>{{ ev.checked_in_count }} ({{ ev.attendance_percentage }}%)</td>
+                <td style="white-space:nowrap;">
+                  <div style="display:flex;gap:6px;">
+                    <a href="{{ url_for('admin_event_detail', event_id=ev.id) }}" class="btn btn-outline btn-sm">Details</a>
+                    <a href="{{ url_for('admin_participants', event_id=ev.id) }}" class="btn btn-outline btn-sm">Participants</a>
+                    <a href="{{ url_for('admin_scanner', event_id=ev.id) }}" class="btn btn-primary btn-sm">Scanner</a>
+                    <a href="{{ url_for('admin_export', event_id=ev.id) }}" class="btn btn-outline btn-sm">CSV</a>
+                  </div>
+                </td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    {% else %}
+      <div style="text-align:center;padding:24px;color:var(--text-subtle);">
+        No events yet. <a href="{{ url_for('admin_event_create') }}">Create your first event</a>.
+      </div>
+    {% endif %}
+  </div>
+</section>
+
 <div class="dashboard-grid">
   <!-- Recent Activity -->
   <section class="card">
     <div class="card-header">
       <div>
         <h2 class="card-title">Recent Activity</h2>
-        <p class="card-subtitle">Latest participant registrations and check-ins from SQLite</p>
+        <p class="card-subtitle">Latest participant registrations and check-ins</p>
       </div>
-      <a href="{{ url_for('admin_attendance') }}" class="btn btn-outline btn-sm">View All</a>
+      <a href="{{ url_for('admin_attendance', event_id=selected_event.id if selected_event else 'all') }}" class="btn btn-outline btn-sm">View All</a>
     </div>
     <div class="card-body">
       {% if recent_activity %}
@@ -64,7 +160,7 @@
               <div>
                 <div style="font-weight:600;color:var(--navy);">{{ item.full_name }}</div>
                 <div style="font-size:0.82rem;color:var(--text-subtle);">
-                  <span class="mono">{{ item.registration_id }}</span> &bull; {{ item.organization }}
+                  <span class="mono">{{ item.registration_id }}</span> &bull; {{ item.event_name }}
                 </div>
               </div>
               <div style="text-align:right;">
@@ -80,7 +176,7 @@
         </div>
       {% else %}
         <div style="text-align:center;padding:32px 16px;color:var(--text-subtle);">
-          No participant activity yet. Share the public registration page to get started.
+          No participant activity yet. Share a published event link to get started.
         </div>
       {% endif %}
     </div>
@@ -91,7 +187,7 @@
     <div class="card-header">
       <div>
         <h2 class="card-title">Attendance Overview</h2>
-        <p class="card-subtitle">{{ event_name }}</p>
+        <p class="card-subtitle">{{ selected_event.name if selected_event else 'Across All Events' }}</p>
       </div>
     </div>
     <div class="card-body">
@@ -109,12 +205,12 @@
 
       <div style="background:var(--bg);border:1px solid var(--border);border-radius:var(--radius-sm);padding:14px;margin-bottom:20px;font-size:0.88rem;">
         <div style="display:flex;justify-content:space-between;margin-bottom:6px;">
-          <span style="color:var(--text-subtle);">Event Date</span>
-          <strong style="color:var(--navy);">{{ event_date }}</strong>
+          <span style="color:var(--text-subtle);">Total Events</span>
+          <strong style="color:var(--navy);">{{ stats.total_events }}</strong>
         </div>
         <div style="display:flex;justify-content:space-between;margin-bottom:6px;">
-          <span style="color:var(--text-subtle);">Venue</span>
-          <strong style="color:var(--navy);text-align:right;">{{ event_venue }}</strong>
+          <span style="color:var(--text-subtle);">Open Events</span>
+          <strong style="color:var(--success);">{{ stats.open_events }}</strong>
         </div>
         <div style="display:flex;justify-content:space-between;">
           <span style="color:var(--text-subtle);">Confirmation Emails Sent</span>
@@ -123,9 +219,9 @@
       </div>
 
       <div style="display:flex;flex-direction:column;gap:10px;">
-        <a href="{{ url_for('admin_scanner') }}" class="btn btn-primary btn-block">Launch QR Attendance Scanner</a>
-        <a href="{{ url_for('admin_participants') }}" class="btn btn-outline btn-block">Manage Participants</a>
-        <a href="{{ url_for('admin_export') }}" class="btn btn-outline btn-block">Export Attendance CSV</a>
+        <a href="{{ url_for('admin_scanner', event_id=selected_event.id if selected_event else '') }}" class="btn btn-primary btn-block">Launch QR Attendance Scanner</a>
+        <a href="{{ url_for('admin_events') }}" class="btn btn-outline btn-block">Manage Events</a>
+        <a href="{{ url_for('admin_export', event_id=selected_event.id if selected_event else 'all') }}" class="btn btn-outline btn-block">Export Attendance CSV</a>
       </div>
     </div>
   </section>

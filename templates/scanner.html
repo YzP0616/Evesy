@@ -4,11 +4,42 @@
 {% block page_heading %}Evesy Attendance Scanner{% endblock %}
 
 {% block admin_content %}
-<!-- Live Attendance Counters -->
+<!-- Event Selection Banner -->
+<div class="card" style="margin-bottom:20px;">
+  <div class="card-body" style="padding:16px 20px;display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;">
+    <div>
+      <label for="eventSelect" class="form-label" style="margin-bottom:2px;">Active Check-In Event</label>
+      <div style="font-size:0.84rem;color:var(--text-subtle);">
+        {% if selected_event %}
+          Scanning for <strong>{{ selected_event.name }}</strong> ({{ selected_event.formatted_date }} &bull; {{ selected_event.venue }}). QR codes from other events will be rejected.
+        {% else %}
+          Create or select an event before scanning participant QR tickets.
+        {% endif %}
+      </div>
+    </div>
+
+    <form method="GET" action="{{ url_for('admin_scanner') }}" style="display:flex;gap:8px;align-items:center;min-width:260px;">
+      <select id="eventSelect" name="event_id" class="form-control" onchange="this.form.submit()">
+        {% if not events %}
+          <option value="">No events available</option>
+        {% else %}
+          {% for ev in events %}
+            <option value="{{ ev.id }}" {% if selected_event and selected_event.id == ev.id %}selected{% endif %}>
+              {{ ev.name }} ({{ ev.event_date }})
+            </option>
+          {% endfor %}
+        {% endif %}
+      </select>
+      <noscript><button type="submit" class="btn btn-primary btn-sm">Switch</button></noscript>
+    </form>
+  </div>
+</div>
+
+<!-- Live Attendance Counters (Scoped to Selected Event) -->
 <div class="stats-grid" style="grid-template-columns:repeat(3,minmax(0,1fr));margin-bottom:20px;">
   <div class="stat-card">
     <div>
-      <div class="stat-label">Total Registered</div>
+      <div class="stat-label">Event Registered</div>
       <div id="liveTotal" class="stat-value">{{ stats.total }}</div>
     </div>
     <div class="stat-icon blue" aria-hidden="true">
@@ -55,7 +86,7 @@
       </div>
 
       <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:16px;">
-        <button type="button" id="startScanBtn" class="btn btn-primary">
+        <button type="button" id="startScanBtn" class="btn btn-primary" {% if not selected_event %}disabled{% endif %}>
           Start Scanning
         </button>
         <button type="button" id="stopScanBtn" class="btn btn-danger" disabled>
@@ -89,10 +120,16 @@
             Waiting for QR Scan
           </div>
           <div id="resultMessage" style="font-size:0.9rem;color:var(--text-muted);margin-top:4px;">
-            Scan a participant's QR code or enter their Registration ID below to verify attendance.
+            {% if selected_event %}
+              Scan a participant's QR code or enter their Registration ID below for <strong>{{ selected_event.name }}</strong>.
+            {% else %}
+              No event selected. Please create an event first.
+            {% endif %}
           </div>
 
           <dl id="participantDetails" class="detail-list hidden">
+            <dt>Event</dt>
+            <dd id="resEvent"></dd>
             <dt>Participant</dt>
             <dd id="resName"></dd>
             <dt>Registration ID</dt>
@@ -112,7 +149,7 @@
       <div class="card-header">
         <div>
           <h2 class="card-title">Manual Registration ID Lookup</h2>
-          <p class="card-subtitle">Alternative check-in when camera scanning is unavailable</p>
+          <p class="card-subtitle">Alternative check-in for the currently selected event</p>
         </div>
       </div>
       <div class="card-body">
@@ -124,8 +161,9 @@
             style="flex:1;min-width:180px;"
             placeholder="e.g., EVS-2026-A7K9M2"
             required
+            {% if not selected_event %}disabled{% endif %}
           >
-          <button type="submit" id="manualSubmitBtn" class="btn btn-navy">Check In Manually</button>
+          <button type="submit" id="manualSubmitBtn" class="btn btn-navy" {% if not selected_event %}disabled{% endif %}>Check In Manually</button>
         </form>
       </div>
     </section>

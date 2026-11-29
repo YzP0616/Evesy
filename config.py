@@ -52,9 +52,3 @@ class Config:
     # Initial Admin Seeding (used only when admins table is empty)
     ADMIN_USERNAME = os.getenv("ADMIN_USERNAME", "").strip()
     ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "").strip()
-
-    # Event Metadata
-    EVENT_NAME = os.getenv("EVENT_NAME", "Evesy Tech & Innovation Summit 2026")
-    EVENT_DATE = os.getenv("EVENT_DATE", "December 15, 2026")
-    EVENT_TIME = os.getenv("EVENT_TIME", "9:00 AM - 5:00 PM")
-    EVENT_VENUE = os.getenv("EVENT_VENUE", "University Convention Hall, Main Campus")

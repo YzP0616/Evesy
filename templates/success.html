@@ -1,17 +1,17 @@
 {% extends "base.html" %}
-{% block title %}Registration Confirmed – Evesy{% endblock %}
+{% block title %}Registration Confirmed – {{ ticket.event_name }} – Evesy{% endblock %}
 
 {% block content %}
 <header class="public-header">
   <div class="public-header-inner">
-    <a href="{{ url_for('register_page') }}" class="brand">
+    <a href="{{ url_for('events_directory') }}" class="brand">
       <img src="{{ url_for('static', filename='images/evesy-logo.svg') }}" alt="Evesy Logo" class="brand-mark">
       <span class="brand-text">
         <span class="brand-name">Evesy</span>
         <span class="brand-tagline">Every Event, Easily.</span>
       </span>
     </a>
-    <a href="{{ url_for('register_page') }}" class="btn btn-outline btn-sm">New Registration</a>
+    <a href="{{ url_for('events_directory') }}" class="btn btn-outline btn-sm">Browse Events</a>
   </div>
 </header>
 
@@ -23,7 +23,7 @@
           <img src="{{ url_for('static', filename='images/evesy-logo.svg') }}" alt="Evesy Logo" class="brand-mark">
           <span class="brand-text">
             <span class="brand-name" style="color:#FFFFFF;">Evesy Ticket</span>
-            <span class="brand-tagline" style="color:#cbd5e1;">{{ event_name }}</span>
+            <span class="brand-tagline" style="color:#cbd5e1;">{{ ticket.event_name }}</span>
           </span>
         </div>
         <span class="badge badge-success" style="font-size:0.82rem;padding:6px 12px;">
@@ -36,7 +36,7 @@
           Welcome, {{ ticket.full_name }}!
         </h1>
         <p style="margin:0 0 18px;color:var(--text-muted);">
-          Your registration is confirmed. Below is your official Evesy QR code ticket for event entry.
+          Your registration for <strong>{{ ticket.event_name }}</strong> is confirmed. Below is your official Evesy QR code ticket for event entry.
         </p>
 
         {% if ticket.email_status == 'Sent' %}
@@ -65,7 +65,7 @@
           <h2 style="margin:0 0 10px;font-size:1rem;color:var(--navy);">Instructions for Event Check-In</h2>
           <ul style="margin:0;padding-left:18px;color:var(--text-muted);font-size:0.9rem;display:flex;flex-direction:column;gap:6px;">
             <li>Click <strong>Download QR Code</strong> below to save a copy to your phone or computer.</li>
-            <li>Present this QR code at the <strong>Evesy</strong> check-in counter on <strong>{{ event_date }}</strong> ({{ event_time }}) at <strong>{{ event_venue }}</strong>.</li>
+            <li>Present this QR code at the <strong>{{ ticket.event_name }}</strong> check-in counter on <strong>{{ ticket.event_date }}</strong> ({{ ticket.event_time }}) at <strong>{{ ticket.event_venue }}</strong>.</li>
             <li>Keep your Registration ID (<strong>{{ ticket.registration_id }}</strong>) handy in case manual lookup is needed.</li>
           </ul>
         </div>
@@ -75,8 +75,8 @@
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
             Download QR Code
           </a>
-          <a href="{{ url_for('register_page') }}" class="btn btn-outline btn-lg" style="flex:1;">
-            Return to Registration
+          <a href="{{ url_for('events_directory') }}" class="btn btn-outline btn-lg" style="flex:1;">
+            Browse All Events
           </a>
         </div>
       </div>

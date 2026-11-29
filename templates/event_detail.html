@@ -1,0 +1,184 @@
+{% extends "base.html" %}
+{% set is_admin_page = True %}
+{% block title %}{{ event.name }} – Evesy{% endblock %}
+{% block page_heading %}Event Overview{% endblock %}
+
+{% block admin_content %}
+<div class="card" style="margin-bottom:20px;">
+  <div class="card-header">
+    <div>
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+        <h2 class="card-title" style="font-size:1.3rem;">{{ event.name }}</h2>
+        {% if event.status == 'open' and not event.is_past and not event.is_full %}
+          <span class="badge badge-success">Open for Registration</span>
+        {% elif event.status == 'open' and event.is_full %}
+          <span class="badge badge-error">Full Capacity</span>
+        {% elif event.status == 'open' and event.is_past %}
+          <span class="badge badge-neutral">Past Event</span>
+        {% elif event.status == 'closed' %}
+          <span class="badge badge-warning">Registration Closed</span>
+        {% else %}
+          <span class="badge badge-neutral">Draft (Unpublished)</span>
+        {% endif %}
+      </div>
+      <p class="card-subtitle">{{ event.formatted_date }} &bull; {{ event.formatted_time }} &bull; {{ event.venue }}</p>
+    </div>
+
+    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+      <a href="{{ url_for('admin_event_edit', event_id=event.id) }}" class="btn btn-outline btn-sm">Edit Event</a>
+      {% if event.status != 'open' %}
+        <form method="POST" action="{{ url_for('admin_event_status', event_id=event.id) }}" style="display:inline;">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <input type="hidden" name="status" value="open">
+          <button type="submit" class="btn btn-success btn-sm">Publish / Open Registration</button>
+        </form>
+      {% else %}
+        <form method="POST" action="{{ url_for('admin_event_status', event_id=event.id) }}" style="display:inline;">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <input type="hidden" name="status" value="closed">
+          <button type="submit" class="btn btn-outline btn-sm">Close Registration</button>
+        </form>
+      {% endif %}
+      <a href="{{ url_for('admin_scanner', event_id=event.id) }}" class="btn btn-primary btn-sm">Scan QR for This Event</a>
+    </div>
+  </div>
+
+  <div class="card-body">
+    {% if event.description %}
+      <p style="margin:0 0 16px;color:var(--text-muted);">{{ event.description }}</p>
+    {% endif %}
+
+    <div style="background:var(--bg);border:1px solid var(--border);border-radius:var(--radius-sm);padding:12px 14px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+      <div style="font-size:0.86rem;">
+        <span style="color:var(--text-subtle);">Public Registration Link:</span>
+        <code id="publicEventUrl" style="color:var(--navy);font-weight:600;">{{ public_register_url }}</code>
+      </div>
+      <div style="display:flex;gap:8px;">
+        <button type="button" id="copyUrlBtn" class="btn btn-outline btn-sm">Copy Link</button>
+        {% if event.status != 'draft' %}
+          <a href="{{ url_for('event_register', slug=event.slug) }}" class="btn btn-outline btn-sm" target="_blank" rel="noopener">Open Page</a>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="stats-grid">
+  <div class="stat-card">
+    <div>
+      <div class="stat-label">Registered Participants</div>
+      <div class="stat-value">{{ stats.total }}{% if event.capacity is not none %}<span style="font-size:1rem;color:var(--text-subtle);font-weight:600;"> / {{ event.capacity }}</span>{% endif %}</div>
+    </div>
+    <div class="stat-icon blue" aria-hidden="true">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/></svg>
+    </div>
+  </div>
+  <div class="stat-card">
+    <div>
+      <div class="stat-label">Checked In</div>
+      <div class="stat-value" style="color:var(--success);">{{ stats.checked_in }}</div>
+    </div>
+    <div class="stat-icon green" aria-hidden="true">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
+    </div>
+  </div>
+  <div class="stat-card">
+    <div>
+      <div class="stat-label">Not Checked In</div>
+      <div class="stat-value" style="color:var(--warning-text);">{{ stats.not_checked_in }}</div>
+    </div>
+    <div class="stat-icon amber" aria-hidden="true">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+    </div>
+  </div>
+  <div class="stat-card">
+    <div>
+      <div class="stat-label">Attendance Percentage</div>
+      <div class="stat-value">{{ stats.attendance_percentage }}%</div>
+    </div>
+    <div class="stat-icon navy" aria-hidden="true">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
+    </div>
+  </div>
+</div>
+
+<div class="dashboard-grid">
+  <section class="card">
+    <div class="card-header">
+      <div>
+        <h2 class="card-title">Recent Event Activity</h2>
+        <p class="card-subtitle">Latest registrations and check-ins for {{ event.name }}</p>
+      </div>
+      <a href="{{ url_for('admin_attendance', event_id=event.id) }}" class="btn btn-outline btn-sm">Attendance Log</a>
+    </div>
+    <div class="card-body">
+      {% if recent_activity %}
+        <div class="activity-list">
+          {% for item in recent_activity %}
+            <div class="activity-item">
+              <div>
+                <div style="font-weight:600;color:var(--navy);">{{ item.full_name }}</div>
+                <div style="font-size:0.82rem;color:var(--text-subtle);">
+                  <span class="mono">{{ item.registration_id }}</span> &bull; {{ item.organization }}
+                </div>
+              </div>
+              <div style="text-align:right;">
+                {% if item.activity_type == 'Checked In' %}
+                  <span class="badge badge-success">Checked In</span>
+                {% else %}
+                  <span class="badge badge-neutral">Registered</span>
+                {% endif %}
+                <div style="font-size:0.76rem;color:var(--text-subtle);margin-top:4px;">{{ item.activity_time }}</div>
+              </div>
+            </div>
+          {% endfor %}
+        </div>
+      {% else %}
+        <div style="text-align:center;padding:28px 16px;color:var(--text-subtle);">
+          No participants registered for this event yet.
+        </div>
+      {% endif %}
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="card-header">
+      <h2 class="card-title">Event Reports &amp; Actions</h2>
+    </div>
+    <div class="card-body">
+      <div style="display:flex;justify-content:space-between;font-size:0.88rem;margin-bottom:6px;">
+        <span style="color:var(--text-muted);font-weight:600;">Attendance Completion</span>
+        <strong style="color:var(--navy);">{{ stats.attendance_percentage }}%</strong>
+      </div>
+      <div class="progress-track">
+        <div class="progress-fill" style="width: {{ stats.attendance_percentage }}%;"></div>
+      </div>
+
+      <div style="display:flex;flex-direction:column;gap:10px;margin-top:20px;">
+        <a href="{{ url_for('admin_participants', event_id=event.id) }}" class="btn btn-outline btn-block">View Event Participants</a>
+        <a href="{{ url_for('admin_attendance', event_id=event.id) }}" class="btn btn-outline btn-block">View Attendance Records</a>
+        <a href="{{ url_for('admin_export', event_id=event.id, report_type='registrations') }}" class="btn btn-outline btn-block">Export Event Registrations CSV</a>
+        <a href="{{ url_for('admin_export', event_id=event.id, report_type='attendance') }}" class="btn btn-success btn-block">Export Event Attendance CSV</a>
+      </div>
+    </div>
+  </section>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  (function () {
+    const copyBtn = document.getElementById('copyUrlBtn');
+    const urlEl = document.getElementById('publicEventUrl');
+    if (copyBtn && urlEl && navigator.clipboard) {
+      copyBtn.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(urlEl.textContent.trim());
+          copyBtn.textContent = 'Copied!';
+          setTimeout(() => { copyBtn.textContent = 'Copy Link'; }, 1800);
+        } catch (err) {}
+      });
+    }
+  })();
+</script>
+{% endblock %}

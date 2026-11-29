@@ -7,6 +7,7 @@ import math
 import os
 import re
 import secrets
+from datetime import datetime
 from functools import wraps
 
 from flask import (
@@ -32,10 +33,12 @@ from config import Config
 
 EMAIL_REGEX = re.compile(r"^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$")
 PHONE_ALLOWED_REGEX = re.compile(r"^[0-9+\-\s().]{7,25}$")
+DATE_REGEX = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+TIME_REGEX = re.compile(r"^\d{2}:\d{2}$")
 
 
 def create_app(test_config=None):
-    """Application factory for the Evesy Event Registration & Attendance System."""
+    """Application factory for the Evesy Multi-Event Registration & Attendance System."""
     app = Flask(__name__)
     app.config.from_object(Config)
     app.debug = False
@@ -68,12 +71,20 @@ def create_app(test_config=None):
             "SECRET_KEY is not set in production. Sessions will not persist across serverless instances."
         )
 
+    seed_default = not bool(app.config.get("TESTING"))
     if not use_pg:
         os.makedirs(app.config["QR_CODES_DIR"], exist_ok=True)
-        database.init_db(db_path=get_db_path(), database_url="")
+        database.init_db(
+            db_path=get_db_path(),
+            database_url="",
+            seed_default_event=seed_default,
+        )
     else:
         try:
-            database.init_db(database_url=get_database_url())
+            database.init_db(
+                database_url=get_database_url(),
+                seed_default_event=seed_default,
+            )
         except Exception as exc:
             app.logger.warning("Deferred PostgreSQL init during startup: %s", type(exc).__name__)
 
@@ -96,10 +107,6 @@ def create_app(test_config=None):
     def inject_globals():
         return {
             "csrf_token": get_csrf_token(),
-            "event_name": app.config.get("EVENT_NAME", Config.EVENT_NAME),
-            "event_date": app.config.get("EVENT_DATE", Config.EVENT_DATE),
-            "event_time": app.config.get("EVENT_TIME", Config.EVENT_TIME),
-            "event_venue": app.config.get("EVENT_VENUE", Config.EVENT_VENUE),
             "admin_username": session.get("admin_username"),
         }
 
@@ -129,7 +136,7 @@ def create_app(test_config=None):
                     "Your session security token expired. Please try submitting again.",
                     "error",
                 )
-                return redirect(request.referrer or url_for("register_page")), 403
+                return redirect(request.referrer or url_for("events_directory")), 403
 
     # ------------------------------------------------------------------
     # Authentication Decorator
@@ -199,6 +206,87 @@ def create_app(test_config=None):
         }
         return cleaned, errors
 
+    def validate_event_input(form, min_capacity=0):
+        errors = {}
+        name = form.get("name", "").strip()
+        description = form.get("description", "").strip()
+        event_date = form.get("event_date", "").strip()
+        start_time = form.get("start_time", "").strip()
+        end_time = form.get("end_time", "").strip()
+        venue = form.get("venue", "").strip()
+        status = form.get("status", "draft").strip().lower()
+        capacity_raw = form.get("capacity", "").strip()
+
+        if not name:
+            errors["name"] = "Event name is required."
+        elif len(name) < 3 or len(name) > 150:
+            errors["name"] = "Event name must be between 3 and 150 characters."
+
+        if len(description) > 1500:
+            errors["description"] = "Description must not exceed 1500 characters."
+
+        if not event_date or not DATE_REGEX.match(event_date):
+            errors["event_date"] = "Please enter a valid event date (YYYY-MM-DD)."
+        else:
+            try:
+                datetime.strptime(event_date, "%Y-%m-%d")
+            except ValueError:
+                errors["event_date"] = "Please enter a valid calendar date."
+
+        if not start_time or not TIME_REGEX.match(start_time):
+            errors["start_time"] = "Please enter a valid start time."
+        if not end_time or not TIME_REGEX.match(end_time):
+            errors["end_time"] = "Please enter a valid end time."
+        if (
+            "start_time" not in errors
+            and "end_time" not in errors
+            and end_time <= start_time
+        ):
+            errors["end_time"] = "End time must be after the start time."
+
+        if not venue:
+            errors["venue"] = "Event venue is required."
+        elif len(venue) < 2 or len(venue) > 200:
+            errors["venue"] = "Venue must be between 2 and 200 characters."
+
+        if status not in database.VALID_EVENT_STATUSES:
+            errors["status"] = "Please choose a valid event status."
+
+        capacity = None
+        if capacity_raw:
+            try:
+                capacity = int(capacity_raw)
+                if capacity < 1:
+                    errors["capacity"] = "Capacity must be at least 1."
+                elif min_capacity and capacity < min_capacity:
+                    errors["capacity"] = (
+                        f"Capacity cannot be lower than current registrations ({min_capacity})."
+                    )
+            except ValueError:
+                errors["capacity"] = "Capacity must be a whole number (or leave blank for unlimited)."
+
+        cleaned = {
+            "name": name,
+            "description": description,
+            "event_date": event_date,
+            "start_time": start_time,
+            "end_time": end_time,
+            "venue": venue,
+            "status": status,
+            "capacity": capacity_raw,
+            "capacity_int": capacity,
+        }
+        return cleaned, errors
+
+    def _parse_optional_event_id(raw_value):
+        if raw_value in (None, "", "all"):
+            return None
+        try:
+            val = int(raw_value)
+            return val if val > 0 else None
+        except ValueError:
+            return None
+
     def _safe_csv_cell(value):
         """Prevent spreadsheet formula injection when exporting CSV."""
         text = "" if value is None else str(value)
@@ -209,6 +297,8 @@ def create_app(test_config=None):
     def _serialize_participant_for_scanner(participant):
         """Return participant fields needed by the authenticated admin scanner UI."""
         return {
+            "event_id": participant["event_id"],
+            "event_name": participant.get("event_name", ""),
             "registration_id": participant["registration_id"],
             "full_name": participant["full_name"],
             "organization": participant["organization"],
@@ -217,48 +307,45 @@ def create_app(test_config=None):
             "registration_date": participant["registration_date"],
         }
 
-    # ------------------------------------------------------------------
-    # Health Check & Public Routes
-    # ------------------------------------------------------------------
-    @app.route("/health", methods=["GET"])
-    def health_check():
+    def _process_event_registration(event):
         db_path = get_db_path()
         db_url = get_database_url()
-        backend = "postgresql" if database.is_postgres(db_path=db_path, database_url=db_url) else "sqlite"
-        try:
-            database.check_db_health(db_path=db_path, database_url=db_url)
-            return jsonify({"status": "ok", "database": "ok", "backend": backend}), 200
-        except Exception:
-            return jsonify({"status": "degraded", "database": "error", "backend": backend}), 503
 
-    @app.route("/", methods=["GET"])
-    def register_page():
-        return render_template("register.html", form_data={}, errors={})
+        if event["status"] != "open" or event["is_past"] or event["is_full"]:
+            flash(
+                "Registration is not open for this event.",
+                "warning",
+            )
+            return (
+                render_template(
+                    "register.html",
+                    event=event,
+                    form_data={},
+                    errors={},
+                ),
+                400,
+            )
 
-    @app.route("/register", methods=["POST"])
-    def register_submit():
-        db_path = get_db_path()
-        db_url = get_database_url()
         cleaned, errors = validate_registration_input(request.form)
 
-        if not errors and database.email_exists(
-            cleaned["email"], db_path=db_path, database_url=db_url
+        if not errors and database.email_exists_for_event(
+            event["id"], cleaned["email"], db_path=db_path, database_url=db_url
         ):
             errors["email"] = (
-                "This email address is already registered for the event."
+                "This email address is already registered for this event."
             )
 
         if errors:
             return (
                 render_template(
                     "register.html",
+                    event=event,
                     form_data=cleaned,
                     errors=errors,
                 ),
                 400,
             )
 
-        # Generate unique registration ID and cryptographically random QR token
         registration_id = qr_generator.generate_registration_id()
         while database.registration_id_exists(
             registration_id, db_path=db_path, database_url=db_url
@@ -268,8 +355,9 @@ def create_app(test_config=None):
         qr_token = qr_generator.generate_qr_token()
         qr_bytes = qr_generator.generate_qr_bytes(qr_token)
 
-        # Persist PNG to local disk only in local non-serverless development
-        save_local_qr = not (app.config.get("IS_PRODUCTION") or os.getenv("VERCEL") == "1")
+        save_local_qr = not (
+            app.config.get("IS_PRODUCTION") or os.getenv("VERCEL") == "1"
+        )
         qr_rel_path = qr_generator.generate_qr_code(
             qr_token=qr_token,
             registration_id=registration_id,
@@ -279,6 +367,7 @@ def create_app(test_config=None):
 
         try:
             participant = database.create_participant(
+                event_id=event["id"],
                 registration_id=registration_id,
                 full_name=cleaned["full_name"],
                 email=cleaned["email"],
@@ -295,19 +384,39 @@ def create_app(test_config=None):
                 orphan_file = os.path.join(app.static_folder, qr_rel_path)
                 if os.path.isfile(orphan_file):
                     os.remove(orphan_file)
-            errors["email"] = "This email address is already registered for the event."
+            errors["email"] = (
+                "This email address is already registered for this event."
+            )
             return (
                 render_template(
                     "register.html",
+                    event=event,
                     form_data=cleaned,
                     errors=errors,
                 ),
                 409,
             )
+        except (database.EventClosedError, database.EventCapacityFullError) as exc:
+            if save_local_qr:
+                orphan_file = os.path.join(app.static_folder, qr_rel_path)
+                if os.path.isfile(orphan_file):
+                    os.remove(orphan_file)
+            flash(str(exc), "warning")
+            refreshed_event = database.get_event_by_id(
+                event["id"], db_path=db_path, database_url=db_url
+            )
+            return (
+                render_template(
+                    "register.html",
+                    event=refreshed_event or event,
+                    form_data=cleaned,
+                    errors={},
+                ),
+                400,
+            )
 
-        # Trigger automated confirmation email using in-memory QR PNG bytes
         email_ok, email_status = email_service.send_confirmation_email(
-            participant, qr_bytes=qr_bytes
+            participant, event=event, qr_bytes=qr_bytes
         )
         database.update_email_status(
             registration_id, email_status, db_path=db_path, database_url=db_url
@@ -317,6 +426,70 @@ def create_app(test_config=None):
         session["last_email_ok"] = email_ok
         return redirect(url_for("registration_success", registration_id=registration_id))
 
+    # ------------------------------------------------------------------
+    # Health Check & Public Routes
+    # ------------------------------------------------------------------
+    @app.route("/health", methods=["GET"])
+    def health_check():
+        db_path = get_db_path()
+        db_url = get_database_url()
+        backend = (
+            "postgresql"
+            if database.is_postgres(db_path=db_path, database_url=db_url)
+            else "sqlite"
+        )
+        try:
+            database.check_db_health(db_path=db_path, database_url=db_url)
+            return jsonify({"status": "ok", "database": "ok", "backend": backend}), 200
+        except Exception:
+            return jsonify({"status": "degraded", "database": "error", "backend": backend}), 503
+
+    @app.route("/", methods=["GET"])
+    def events_directory():
+        """Public portal showing published events available for registration."""
+        events = database.list_events(
+            public_only=True, db_path=get_db_path(), database_url=get_database_url()
+        )
+        return render_template("events_public.html", events=events)
+
+    @app.route("/events/<slug>/register", methods=["GET", "POST"])
+    def event_register(slug):
+        event = database.get_event_by_slug(
+            slug, db_path=get_db_path(), database_url=get_database_url()
+        )
+        if not event or event["status"] == "draft":
+            abort(404)
+
+        if request.method == "POST":
+            return _process_event_registration(event)
+
+        return render_template(
+            "register.html",
+            event=event,
+            form_data={},
+            errors={},
+        )
+
+    @app.route("/register", methods=["POST"])
+    def register_submit():
+        """Compatibility endpoint accepting event_slug or event_id."""
+        db_path = get_db_path()
+        db_url = get_database_url()
+        slug = request.form.get("event_slug", "").strip()
+        event_id = _parse_optional_event_id(request.form.get("event_id"))
+
+        event = None
+        if slug:
+            event = database.get_event_by_slug(slug, db_path=db_path, database_url=db_url)
+        elif event_id:
+            event = database.get_event_by_id(event_id, db_path=db_path, database_url=db_url)
+
+        if not event or event["status"] == "draft":
+            flash("Please select a valid published event to register.", "error")
+            return redirect(url_for("events_directory")), 400
+
+        return _process_event_registration(event)
+
     @app.route("/success/<registration_id>", methods=["GET"])
     def registration_success(registration_id):
         participant = database.get_participant_by_registration_id(
@@ -325,13 +498,19 @@ def create_app(test_config=None):
         if not participant:
             abort(404)
 
-        # Only expose non-sensitive ticket display fields on this public page
         ticket = {
             "registration_id": participant["registration_id"],
             "full_name": participant["full_name"],
             "qr_code_path": participant["qr_code_path"],
             "registration_date": participant["registration_date"],
             "email_status": participant["email_status"],
+            "event_name": participant["event_name"],
+            "event_slug": participant["event_slug"],
+            "event_date": database.format_event_date(participant["event_date"]),
+            "event_time": database.format_event_time(
+                participant["start_time"], participant["end_time"]
+            ),
+            "event_venue": participant["venue"],
         }
         return render_template("success.html", ticket=ticket)
 
@@ -392,7 +571,6 @@ def create_app(test_config=None):
                 flash("Invalid username or password.", "error")
                 return render_template("login.html", username=username), 401
 
-            # Establish authenticated admin session and rotate CSRF token
             session.clear()
             session["admin_id"] = admin["id"]
             session["admin_username"] = admin["username"]
@@ -412,29 +590,214 @@ def create_app(test_config=None):
         return redirect(url_for("admin_login"))
 
     # ------------------------------------------------------------------
-    # Protected Admin Pages
+    # Protected Admin Pages: Dashboard & Events Management
     # ------------------------------------------------------------------
     @app.route("/admin/dashboard", methods=["GET"])
     @admin_required
     def admin_dashboard():
+        db_path = get_db_path()
+        db_url = get_database_url()
+        events = database.list_events(db_path=db_path, database_url=db_url)
+        selected_event_id = _parse_optional_event_id(request.args.get("event_id"))
+        selected_event = (
+            database.get_event_by_id(selected_event_id, db_path=db_path, database_url=db_url)
+            if selected_event_id
+            else None
+        )
+        effective_event_id = selected_event["id"] if selected_event else None
+
         stats = database.get_dashboard_stats(
-            db_path=get_db_path(), database_url=get_database_url()
+            event_id=effective_event_id, db_path=db_path, database_url=db_url
         )
         recent_activity = database.get_recent_activity(
-            limit=8, db_path=get_db_path(), database_url=get_database_url()
+            limit=8, event_id=effective_event_id, db_path=db_path, database_url=db_url
         )
         return render_template(
             "dashboard.html",
             stats=stats,
             recent_activity=recent_activity,
+            events=events,
+            selected_event=selected_event,
         )
 
+    @app.route("/admin/events", methods=["GET"])
+    @admin_required
+    def admin_events():
+        events = database.list_events(
+            db_path=get_db_path(), database_url=get_database_url()
+        )
+        return render_template("events.html", events=events)
+
+    @app.route("/admin/events/new", methods=["GET", "POST"])
+    @admin_required
+    def admin_event_create():
+        if request.method == "POST":
+            cleaned, errors = validate_event_input(request.form)
+            if errors:
+                return (
+                    render_template(
+                        "event_form.html",
+                        mode="create",
+                        event=None,
+                        form_data=cleaned,
+                        errors=errors,
+                    ),
+                    400,
+                )
+
+            created = database.create_event(
+                name=cleaned["name"],
+                description=cleaned["description"],
+                event_date=cleaned["event_date"],
+                start_time=cleaned["start_time"],
+                end_time=cleaned["end_time"],
+                venue=cleaned["venue"],
+                status=cleaned["status"],
+                capacity=cleaned["capacity_int"],
+                db_path=get_db_path(),
+                database_url=get_database_url(),
+            )
+            flash(f"Event '{created['name']}' created successfully.", "success")
+            return redirect(url_for("admin_event_detail", event_id=created["id"]))
+
+        return render_template(
+            "event_form.html",
+            mode="create",
+            event=None,
+            form_data={"status": "open"},
+            errors={},
+        )
+
+    @app.route("/admin/events/<int:event_id>", methods=["GET"])
+    @admin_required
+    def admin_event_detail(event_id):
+        db_path = get_db_path()
+        db_url = get_database_url()
+        event = database.get_event_by_id(event_id, db_path=db_path, database_url=db_url)
+        if not event:
+            abort(404)
+
+        stats = database.get_dashboard_stats(
+            event_id=event_id, db_path=db_path, database_url=db_url
+        )
+        recent_activity = database.get_recent_activity(
+            limit=8, event_id=event_id, db_path=db_path, database_url=db_url
+        )
+        public_register_url = url_for(
+            "event_register", slug=event["slug"], _external=True
+        )
+        return render_template(
+            "event_detail.html",
+            event=event,
+            stats=stats,
+            recent_activity=recent_activity,
+            public_register_url=public_register_url,
+        )
+
+    @app.route("/admin/events/<int:event_id>/edit", methods=["GET", "POST"])
+    @admin_required
+    def admin_event_edit(event_id):
+        db_path = get_db_path()
+        db_url = get_database_url()
+        event = database.get_event_by_id(event_id, db_path=db_path, database_url=db_url)
+        if not event:
+            abort(404)
+
+        if request.method == "POST":
+            cleaned, errors = validate_event_input(
+                request.form, min_capacity=event["registered_count"]
+            )
+            if errors:
+                return (
+                    render_template(
+                        "event_form.html",
+                        mode="edit",
+                        event=event,
+                        form_data=cleaned,
+                        errors=errors,
+                    ),
+                    400,
+                )
+
+            updated = database.update_event(
+                event_id=event_id,
+                name=cleaned["name"],
+                description=cleaned["description"],
+                event_date=cleaned["event_date"],
+                start_time=cleaned["start_time"],
+                end_time=cleaned["end_time"],
+                venue=cleaned["venue"],
+                status=cleaned["status"],
+                capacity=cleaned["capacity_int"],
+                db_path=db_path,
+                database_url=db_url,
+            )
+            flash(f"Event '{updated['name']}' updated.", "success")
+            return redirect(url_for("admin_event_detail", event_id=event_id))
+
+        form_data = {
+            "name": event["name"],
+            "description": event["description"],
+            "event_date": event["event_date"],
+            "start_time": event["start_time"],
+            "end_time": event["end_time"],
+            "venue": event["venue"],
+            "status": event["status"],
+            "capacity": "" if event["capacity"] is None else str(event["capacity"]),
+        }
+        return render_template(
+            "event_form.html",
+            mode="edit",
+            event=event,
+            form_data=form_data,
+            errors={},
+        )
+
+    @app.route("/admin/events/<int:event_id>/status", methods=["POST"])
+    @admin_required
+    def admin_event_status(event_id):
+        db_path = get_db_path()
+        db_url = get_database_url()
+        event = database.get_event_by_id(event_id, db_path=db_path, database_url=db_url)
+        if not event:
+            abort(404)
+
+        new_status = request.form.get("status", "").strip().lower()
+        if new_status not in database.VALID_EVENT_STATUSES:
+            flash("Invalid status value.", "error")
+            return redirect(request.referrer or url_for("admin_events")), 400
+
+        database.update_event_status(
+            event_id, new_status, db_path=db_path, database_url=db_url
+        )
+        labels = {
+            "open": "published and opened for registration",
+            "closed": "closed for registration",
+            "draft": "moved to draft",
+        }
+        flash(f"Event '{event['name']}' {labels[new_status]}.", "success")
+        return redirect(request.referrer or url_for("admin_events"))
+
+    # ------------------------------------------------------------------
+    # Protected Admin Pages: Participants, Scanner, Attendance & Exports
+    # ------------------------------------------------------------------
     @app.route("/admin/participants", methods=["GET"])
     @admin_required
     def admin_participants():
+        db_path = get_db_path()
+        db_url = get_database_url()
         search = request.args.get("q", "").strip()
         status = request.args.get("status", "all").strip()
         sort = request.args.get("sort", "newest").strip()
+        selected_event_id = _parse_optional_event_id(request.args.get("event_id"))
+        events = database.list_events(db_path=db_path, database_url=db_url)
+        selected_event = (
+            database.get_event_by_id(selected_event_id, db_path=db_path, database_url=db_url)
+            if selected_event_id
+            else None
+        )
+        effective_event_id = selected_event["id"] if selected_event else None
+
         try:
             page = max(int(request.args.get("page", 1)), 1)
         except ValueError:
@@ -445,10 +808,11 @@ def create_app(test_config=None):
             search=search,
             status=status,
             sort=sort,
+            event_id=effective_event_id,
             page=page,
             per_page=per_page,
-            db_path=get_db_path(),
-            database_url=get_database_url(),
+            db_path=db_path,
+            database_url=db_url,
         )
         total_pages = max(math.ceil(total_count / per_page), 1)
         if page > total_pages:
@@ -457,10 +821,11 @@ def create_app(test_config=None):
                 search=search,
                 status=status,
                 sort=sort,
+                event_id=effective_event_id,
                 page=page,
                 per_page=per_page,
-                db_path=get_db_path(),
-                database_url=get_database_url(),
+                db_path=db_path,
+                database_url=db_url,
             )
 
         return render_template(
@@ -472,29 +837,66 @@ def create_app(test_config=None):
             search=search,
             status=status,
             sort=sort,
+            events=events,
+            selected_event=selected_event,
         )
 
     @app.route("/admin/scanner", methods=["GET"])
     @admin_required
     def admin_scanner():
-        stats = database.get_dashboard_stats(
-            db_path=get_db_path(), database_url=get_database_url()
+        db_path = get_db_path()
+        db_url = get_database_url()
+        events = database.list_events(db_path=db_path, database_url=db_url)
+        requested_event_id = _parse_optional_event_id(request.args.get("event_id"))
+
+        selected_event = None
+        if requested_event_id:
+            selected_event = database.get_event_by_id(
+                requested_event_id, db_path=db_path, database_url=db_url
+            )
+        elif events:
+            open_events = [e for e in events if e["status"] == "open"]
+            selected_event = open_events[0] if open_events else events[0]
+
+        stats = (
+            database.get_dashboard_stats(
+                event_id=selected_event["id"], db_path=db_path, database_url=db_url
+            )
+            if selected_event
+            else {"total": 0, "checked_in": 0, "not_checked_in": 0, "attendance_percentage": 0.0}
         )
-        return render_template("scanner.html", stats=stats)
+        return render_template(
+            "scanner.html",
+            events=events,
+            selected_event=selected_event,
+            stats=stats,
+        )
 
     @app.route("/admin/attendance", methods=["GET"])
     @admin_required
     def admin_attendance():
+        db_path = get_db_path()
+        db_url = get_database_url()
         status = request.args.get("status", "all").strip()
         search = request.args.get("q", "").strip()
+        selected_event_id = _parse_optional_event_id(request.args.get("event_id"))
+        events = database.list_events(db_path=db_path, database_url=db_url)
+        selected_event = (
+            database.get_event_by_id(selected_event_id, db_path=db_path, database_url=db_url)
+            if selected_event_id
+            else None
+        )
+        effective_event_id = selected_event["id"] if selected_event else None
+
         records = database.get_attendance_records(
             status=status,
             search=search,
-            db_path=get_db_path(),
-            database_url=get_database_url(),
+            event_id=effective_event_id,
+            db_path=db_path,
+            database_url=db_url,
         )
         stats = database.get_dashboard_stats(
-            db_path=get_db_path(), database_url=get_database_url()
+            event_id=effective_event_id, db_path=db_path, database_url=db_url
         )
         return render_template(
             "attendance.html",
@@ -502,69 +904,145 @@ def create_app(test_config=None):
             status=status,
             search=search,
             stats=stats,
+            events=events,
+            selected_event=selected_event,
         )
 
     @app.route("/admin/export", methods=["GET"])
     @admin_required
     def admin_export():
+        db_path = get_db_path()
+        db_url = get_database_url()
         status = request.args.get("status", "all").strip()
         search = request.args.get("q", "").strip()
+        report_type = request.args.get("report_type", "attendance").strip().lower()
+        selected_event_id = _parse_optional_event_id(request.args.get("event_id"))
+        selected_event = (
+            database.get_event_by_id(selected_event_id, db_path=db_path, database_url=db_url)
+            if selected_event_id
+            else None
+        )
+        effective_event_id = selected_event["id"] if selected_event else None
+
         records = database.get_attendance_records(
             status=status,
             search=search,
-            db_path=get_db_path(),
-            database_url=get_database_url(),
+            event_id=effective_event_id,
+            db_path=db_path,
+            database_url=db_url,
         )
 
         output = io.StringIO()
         output.write("\ufeff")  # UTF-8 BOM for Microsoft Excel compatibility
         writer = csv.writer(output)
-        writer.writerow(
-            [
-                "Registration ID",
-                "Full Name",
-                "Email Address",
-                "Organization",
-                "Contact Number",
-                "Registration Date",
-                "Attendance Status",
-                "Check-in Time",
-                "Email Status",
-            ]
-        )
 
-        for r in records:
+        if report_type == "registrations":
             writer.writerow(
                 [
-                    _safe_csv_cell(r["registration_id"]),
-                    _safe_csv_cell(r["full_name"]),
-                    _safe_csv_cell(r["email"]),
-                    _safe_csv_cell(r["organization"]),
-                    _safe_csv_cell(r["contact_number"]),
-                    _safe_csv_cell(r["registration_date"]),
-                    _safe_csv_cell(r["attendance_status"]),
-                    _safe_csv_cell(r["check_in_time"] or "—"),
-                    _safe_csv_cell(r["email_status"]),
+                    "Event Name",
+                    "Event Date",
+                    "Registration ID",
+                    "Full Name",
+                    "Email Address",
+                    "Organization",
+                    "Contact Number",
+                    "Registration Date",
+                    "Email Status",
                 ]
             )
+            for r in records:
+                writer.writerow(
+                    [
+                        _safe_csv_cell(r["event_name"]),
+                        _safe_csv_cell(r["event_date"]),
+                        _safe_csv_cell(r["registration_id"]),
+                        _safe_csv_cell(r["full_name"]),
+                        _safe_csv_cell(r["email"]),
+                        _safe_csv_cell(r["organization"]),
+                        _safe_csv_cell(r["contact_number"]),
+                        _safe_csv_cell(r["registration_date"]),
+                        _safe_csv_cell(r["email_status"]),
+                    ]
+                )
+        else:
+            writer.writerow(
+                [
+                    "Event Name",
+                    "Event Date",
+                    "Registration ID",
+                    "Full Name",
+                    "Email Address",
+                    "Organization",
+                    "Contact Number",
+                    "Registration Date",
+                    "Attendance Status",
+                    "Check-in Time",
+                    "Email Status",
+                ]
+            )
+            for r in records:
+                writer.writerow(
+                    [
+                        _safe_csv_cell(r["event_name"]),
+                        _safe_csv_cell(r["event_date"]),
+                        _safe_csv_cell(r["registration_id"]),
+                        _safe_csv_cell(r["full_name"]),
+                        _safe_csv_cell(r["email"]),
+                        _safe_csv_cell(r["organization"]),
+                        _safe_csv_cell(r["contact_number"]),
+                        _safe_csv_cell(r["registration_date"]),
+                        _safe_csv_cell(r["attendance_status"]),
+                        _safe_csv_cell(r["check_in_time"] or "—"),
+                        _safe_csv_cell(r["email_status"]),
+                    ]
+                )
 
-        csv_data = output.getvalue()
+        slug_part = selected_event["slug"] if selected_event else "all_events"
+        type_part = "registrations" if report_type == "registrations" else "attendance"
+        filename = f"evesy_{slug_part}_{type_part}_report.csv"
+
         return Response(
-            csv_data,
+            output.getvalue(),
             mimetype="text/csv; charset=utf-8",
-            headers={
-                "Content-Disposition": "attachment; filename=evesy_attendance_report.csv"
-            },
+            headers={"Content-Disposition": f"attachment; filename={filename}"},
         )
 
     # ------------------------------------------------------------------
-    # Protected API Endpoints for Attendance Verification
+    # Protected API Endpoints for Event-Scoped Attendance Verification
     # ------------------------------------------------------------------
     @app.route("/api/verify-qr", methods=["POST"])
     @admin_required
     def api_verify_qr():
+        db_path = get_db_path()
+        db_url = get_database_url()
         payload = request.get_json(silent=True) or {}
         qr_token = str(payload.get("qr_token", "")).strip()
+        event_id = _parse_optional_event_id(payload.get("event_id"))
+
+        if not event_id:
+            return (
+                jsonify(
+                    {
+                        "status": "invalid",
+                        "message": "Please select an event before scanning QR codes.",
+                    }
+                ),
+                400,
+            )
+
+        selected_event = database.get_event_by_id(
+            event_id, db_path=db_path, database_url=db_url
+        )
+        if not selected_event:
+            return (
+                jsonify(
+                    {
+                        "status": "invalid",
+                        "message": "Selected event was not found.",
+                    }
+                ),
+                404,
+            )
 
         if not qr_token:
             return (
@@ -579,7 +1057,10 @@ def create_app(test_config=None):
 
         try:
             result_status, participant = database.check_in_by_qr_token(
-                qr_token, db_path=get_db_path(), database_url=get_database_url()
+                qr_token,
+                expected_event_id=event_id,
+                db_path=db_path,
+                database_url=db_url,
             )
         except Exception:
             app.logger.exception("Database error during QR check-in")
@@ -605,8 +1086,24 @@ def create_app(test_config=None):
             )
 
         stats = database.get_dashboard_stats(
-            db_path=get_db_path(), database_url=get_database_url()
+            event_id=event_id, db_path=db_path, database_url=db_url
         )
+
+        if result_status == "wrong_event":
+            return (
+                jsonify(
+                    {
+                        "status": "wrong_event",
+                        "message": (
+                            f"Wrong Event – This QR code belongs to '{participant['event_name']}', "
+                            f"not '{selected_event['name']}'."
+                        ),
+                        "participant": _serialize_participant_for_scanner(participant),
+                        "stats": stats,
+                    }
+                ),
+                403,
+            )
 
         if result_status == "already_checked_in":
             return (
@@ -625,7 +1122,7 @@ def create_app(test_config=None):
             jsonify(
                 {
                     "status": "checked_in",
-                    "message": "Check-in successful! Participant verified.",
+                    "message": f"Check-in successful for {selected_event['name']}!",
                     "participant": _serialize_participant_for_scanner(participant),
                     "stats": stats,
                 }
@@ -636,8 +1133,36 @@ def create_app(test_config=None):
     @app.route("/api/manual-checkin", methods=["POST"])
     @admin_required
     def api_manual_checkin():
+        db_path = get_db_path()
+        db_url = get_database_url()
         payload = request.get_json(silent=True) or {}
         registration_id = str(payload.get("registration_id", "")).strip()
+        event_id = _parse_optional_event_id(payload.get("event_id"))
+
+        if not event_id:
+            return (
+                jsonify(
+                    {
+                        "status": "invalid",
+                        "message": "Please select an event before checking in a participant.",
+                    }
+                ),
+                400,
+            )
+
+        selected_event = database.get_event_by_id(
+            event_id, db_path=db_path, database_url=db_url
+        )
+        if not selected_event:
+            return (
+                jsonify(
+                    {
+                        "status": "invalid",
+                        "message": "Selected event was not found.",
+                    }
+                ),
+                404,
+            )
 
         if not registration_id:
             return (
@@ -652,7 +1177,10 @@ def create_app(test_config=None):
 
         try:
             result_status, participant = database.check_in_by_registration_id(
-                registration_id, db_path=get_db_path(), database_url=get_database_url()
+                registration_id,
+                expected_event_id=event_id,
+                db_path=db_path,
+                database_url=db_url,
             )
         except Exception:
             app.logger.exception("Database error during manual check-in")
@@ -678,8 +1206,24 @@ def create_app(test_config=None):
             )
 
         stats = database.get_dashboard_stats(
-            db_path=get_db_path(), database_url=get_database_url()
+            event_id=event_id, db_path=db_path, database_url=db_url
         )
+
+        if result_status == "wrong_event":
+            return (
+                jsonify(
+                    {
+                        "status": "wrong_event",
+                        "message": (
+                            f"Wrong Event – Registration ID belongs to '{participant['event_name']}', "
+                            f"not '{selected_event['name']}'."
+                        ),
+                        "participant": _serialize_participant_for_scanner(participant),
+                        "stats": stats,
+                    }
+                ),
+                403,
+            )
 
         if result_status == "already_checked_in":
             return (
@@ -698,7 +1242,7 @@ def create_app(test_config=None):
             jsonify(
                 {
                     "status": "checked_in",
-                    "message": "Manual check-in successful! Participant verified.",
+                    "message": f"Manual check-in successful for {selected_event['name']}!",
                     "participant": _serialize_participant_for_scanner(participant),
                     "stats": stats,
                 }
@@ -716,7 +1260,7 @@ def create_app(test_config=None):
                 "error.html",
                 code=404,
                 title="Page Not Found",
-                message="The page or ticket you requested could not be found.",
+                message="The page, event, or ticket you requested could not be found.",
             ),
             404,
         )

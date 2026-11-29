@@ -5,6 +5,7 @@ import ssl
 from email.message import EmailMessage
 from email.utils import make_msgid
 
+import database
 from config import Config
 
 try:
@@ -39,15 +40,35 @@ def _is_resend_configured():
     return True
 
 
-def _build_confirmation_html(participant, qr_cid):
-    """Build a responsive, branded HTML email body for the confirmation ticket."""
+def _extract_event_details(participant, event=None):
+    """Build display-ready event details from the database event record."""
+    source = event or {}
+    event_name = source.get("name") or participant.get("event_name") or "Evesy Event"
+    raw_date = source.get("event_date") or participant.get("event_date") or ""
+    event_date = source.get("formatted_date") or database.format_event_date(raw_date)
+    start_time = source.get("start_time") or participant.get("start_time") or ""
+    end_time = source.get("end_time") or participant.get("end_time") or ""
+    event_time = source.get("formatted_time") or database.format_event_time(
+        start_time, end_time
+    )
+    event_venue = source.get("venue") or participant.get("venue") or ""
+    return {
+        "name": event_name,
+        "date": event_date,
+        "time": event_time,
+        "venue": event_venue,
+    }
+
+
+def _build_confirmation_html(participant, event_info, qr_cid):
+    """Build a responsive, branded HTML email body for the event-specific QR ticket."""
     safe_name = html.escape(participant["full_name"])
     safe_reg_id = html.escape(participant["registration_id"])
     safe_org = html.escape(participant["organization"])
-    safe_event = html.escape(Config.EVENT_NAME)
-    safe_date = html.escape(Config.EVENT_DATE)
-    safe_time = html.escape(Config.EVENT_TIME)
-    safe_venue = html.escape(Config.EVENT_VENUE)
+    safe_event = html.escape(event_info["name"])
+    safe_date = html.escape(event_info["date"])
+    safe_time = html.escape(event_info["time"])
+    safe_venue = html.escape(event_info["venue"])
 
     return f"""\
 <!DOCTYPE html>
@@ -89,7 +110,7 @@ def _build_confirmation_html(participant, qr_cid):
                 Hello, {safe_name}!
               </h1>
               <p style="margin:0;font-size:15px;line-height:1.6;color:#475569;">
-                Thank you for registering with <strong>Evesy</strong>. Your spot is officially reserved and your personal QR code ticket is ready below.
+                Thank you for registering with <strong>Evesy</strong> for <strong>{safe_event}</strong>. Your spot is officially reserved and your personal QR code ticket is ready below.
               </p>
             </td>
           </tr>
@@ -147,7 +168,7 @@ def _build_confirmation_html(participant, qr_cid):
               <h2 style="margin:0 0 8px 0;font-size:15px;color:#172554;">Check-In Instructions</h2>
               <ul style="margin:0;padding-left:18px;font-size:14px;line-height:1.65;color:#475569;">
                 <li>Save this email or download the attached QR code image before arriving at the venue.</li>
-                <li>Present your QR code to the event organizer at the Evesy check-in desk.</li>
+                <li>Present your QR code to the event organizer at the <strong>{safe_event}</strong> check-in desk.</li>
                 <li>If your screen cannot be scanned, share your Registration ID (<strong>{safe_reg_id}</strong>) for manual verification.</li>
               </ul>
               <p style="margin:18px 0 0 0;font-size:14px;color:#475569;">
@@ -172,37 +193,36 @@ def _build_confirmation_html(participant, qr_cid):
 """
 
 
-def _build_plain_text(participant):
+def _build_plain_text(participant, event_info):
     return (
         f"Hello {participant['full_name']},\n\n"
-        f"Your registration for {Config.EVENT_NAME} is confirmed!\n\n"
+        f"Your registration for {event_info['name']} is confirmed!\n\n"
         f"Registration ID: {participant['registration_id']}\n"
         f"Organization: {participant['organization']}\n"
-        f"Date & Time: {Config.EVENT_DATE} | {Config.EVENT_TIME}\n"
-        f"Venue: {Config.EVENT_VENUE}\n\n"
+        f"Date & Time: {event_info['date']} | {event_info['time']}\n"
+        f"Venue: {event_info['venue']}\n\n"
         "Please present the attached QR code ticket at the event check-in counter.\n"
         "Thank you for registering with Evesy — Every Event, Easily.\n"
     )
 
 
-def _send_via_smtp(participant, qr_bytes):
+def _send_via_smtp(participant, event_info, qr_bytes):
     """Send confirmation email through Gmail SMTP (local development)."""
     if not _is_smtp_configured():
         return False, "Failed (SMTP not configured)"
 
     msg = EmailMessage()
-    msg["Subject"] = "Your Evesy Registration is Confirmed – Your QR Code Ticket"
+    msg["Subject"] = f"Your Evesy Registration is Confirmed – {event_info['name']}"
     msg["From"] = Config.EMAIL_FROM or f"Evesy Events <{Config.MAIL_USERNAME}>"
     msg["To"] = participant["email"]
-    msg.set_content(_build_plain_text(participant))
+    msg.set_content(_build_plain_text(participant, event_info))
 
     qr_cid = make_msgid(domain="evesy.local")[1:-1]
-    html_body = _build_confirmation_html(participant, qr_cid)
+    html_body = _build_confirmation_html(participant, event_info, qr_cid)
     msg.add_alternative(html_body, subtype="html")
 
     ticket_filename = f"{participant['registration_id']}_ticket.png"
 
-    # Embed QR image inline for HTML email clients
     msg.get_payload()[1].add_related(
         qr_bytes,
         maintype="image",
@@ -211,7 +231,6 @@ def _send_via_smtp(participant, qr_bytes):
         filename=ticket_filename,
     )
 
-    # Also attach the PNG so participants can easily save/download it
     msg.add_attachment(
         qr_bytes,
         maintype="image",
@@ -236,7 +255,7 @@ def _send_via_smtp(participant, qr_bytes):
         return False, f"Failed ({type(exc).__name__})"
 
 
-def _send_via_resend(participant, qr_bytes):
+def _send_via_resend(participant, event_info, qr_bytes):
     """Send confirmation email through the Resend HTTPS API (production)."""
     if resend is None:
         return False, "Failed (Resend SDK not installed)"
@@ -245,16 +264,16 @@ def _send_via_resend(participant, qr_bytes):
 
     qr_cid = f"qr-{participant['registration_id'].lower()}"
     ticket_filename = f"{participant['registration_id']}_ticket.png"
-    html_body = _build_confirmation_html(participant, qr_cid)
+    html_body = _build_confirmation_html(participant, event_info, qr_cid)
     qr_content = list(qr_bytes)
 
     resend.api_key = Config.RESEND_API_KEY
     params = {
         "from": Config.EMAIL_FROM,
         "to": [participant["email"]],
-        "subject": "Your Evesy Registration is Confirmed – Your QR Code Ticket",
+        "subject": f"Your Evesy Registration is Confirmed – {event_info['name']}",
         "html": html_body,
-        "text": _build_plain_text(participant),
+        "text": _build_plain_text(participant, event_info),
         "attachments": [
             {
                 "content": qr_content,
@@ -279,13 +298,12 @@ def _send_via_resend(participant, qr_bytes):
         return False, f"Failed (Resend {type(exc).__name__})"
 
 
-def send_confirmation_email(participant, qr_file_path=None, qr_bytes=None):
+def send_confirmation_email(participant, event=None, qr_file_path=None, qr_bytes=None):
     """
-    Send an automated confirmation email with the participant's QR ticket.
+    Send an automated confirmation email with event details and QR ticket.
     Supports Resend (production) and Gmail SMTP (local development) selected via EMAIL_PROVIDER.
     Returns (success: bool, status_text: str).
     """
-    # Prevent duplicate confirmation emails on retried operations
     if participant.get("email_status") == "Sent":
         return True, "Sent"
 
@@ -299,9 +317,10 @@ def send_confirmation_email(participant, qr_file_path=None, qr_bytes=None):
     if not resolved_bytes:
         return False, "Failed (QR data missing)"
 
+    event_info = _extract_event_details(participant, event=event)
     provider = (Config.EMAIL_PROVIDER or "smtp").strip().lower()
     if provider == "resend":
-        return _send_via_resend(participant, resolved_bytes)
+        return _send_via_resend(participant, event_info, resolved_bytes)
     if provider == "smtp":
-        return _send_via_smtp(participant, resolved_bytes)
+        return _send_via_smtp(participant, event_info, resolved_bytes)
     return False, f"Failed (Unsupported EMAIL_PROVIDER: {provider})"
