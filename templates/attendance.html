@@ -1,0 +1,84 @@
+{% extends "base.html" %}
+{% set is_admin_page = True %}
+{% block title %}Attendance Records – Evesy{% endblock %}
+{% block page_heading %}Attendance Records{% endblock %}
+
+{% block admin_content %}
+<div class="card">
+  <div class="card-header">
+    <div>
+      <h2 class="card-title">Event Attendance Log</h2>
+      <p class="card-subtitle">
+        Checked In: <strong>{{ stats.checked_in }}</strong> &bull;
+        Not Checked In: <strong>{{ stats.not_checked_in }}</strong> &bull;
+        Rate: <strong>{{ stats.attendance_percentage }}%</strong>
+      </p>
+    </div>
+    <a href="{{ url_for('admin_export', status=status, q=search) }}" class="btn btn-success btn-sm">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+      Export CSV Report
+    </a>
+  </div>
+
+  <div class="card-body">
+    <div class="toolbar">
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <a href="{{ url_for('admin_attendance', status='all', q=search) }}" class="btn btn-sm {% if status == 'all' %}btn-navy{% else %}btn-outline{% endif %}">
+          All Participants ({{ stats.total }})
+        </a>
+        <a href="{{ url_for('admin_attendance', status='checked_in', q=search) }}" class="btn btn-sm {% if status == 'checked_in' %}btn-success{% else %}btn-outline{% endif %}">
+          Checked In ({{ stats.checked_in }})
+        </a>
+        <a href="{{ url_for('admin_attendance', status='not_checked_in', q=search) }}" class="btn btn-sm {% if status == 'not_checked_in' %}btn-primary{% else %}btn-outline{% endif %}">
+          Not Checked In ({{ stats.not_checked_in }})
+        </a>
+      </div>
+
+      <form method="GET" action="{{ url_for('admin_attendance') }}" style="display:flex;gap:8px;align-items:center;">
+        <input type="hidden" name="status" value="{{ status }}">
+        <input type="search" name="q" class="form-control" value="{{ search }}" placeholder="Filter by name or ID..." style="width:220px;">
+        <button type="submit" class="btn btn-primary btn-sm">Filter</button>
+      </form>
+    </div>
+
+    <div class="table-responsive">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>Participant Name</th>
+            <th>Registration ID</th>
+            <th>Organization</th>
+            <th>Attendance Status</th>
+            <th>Check-in Time</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% if records %}
+            {% for r in records %}
+              <tr>
+                <td style="font-weight:600;color:var(--navy);">{{ r.full_name }}</td>
+                <td class="mono">{{ r.registration_id }}</td>
+                <td>{{ r.organization }}</td>
+                <td>
+                  {% if r.attendance_status == 'Checked In' %}
+                    <span class="badge badge-success">Checked In</span>
+                  {% else %}
+                    <span class="badge badge-warning">Not Checked In</span>
+                  {% endif %}
+                </td>
+                <td>{{ r.check_in_time or '—' }}</td>
+              </tr>
+            {% endfor %}
+          {% else %}
+            <tr>
+              <td colspan="5" style="text-align:center;padding:32px;color:var(--text-subtle);">
+                No attendance records found for this filter.
+              </td>
+            </tr>
+          {% endif %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+{% endblock %}

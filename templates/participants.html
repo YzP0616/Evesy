@@ -1,0 +1,209 @@
+{% extends "base.html" %}
+{% set is_admin_page = True %}
+{% block title %}Participants – Evesy{% endblock %}
+{% block page_heading %}Participant Management{% endblock %}
+
+{% block admin_content %}
+<div class="card">
+  <div class="card-header">
+    <div>
+      <h2 class="card-title">Registered Participants ({{ total_count }})</h2>
+      <p class="card-subtitle">Search, filter, inspect QR tickets, and track check-in status</p>
+    </div>
+    <a href="{{ url_for('admin_export', status=status, q=search) }}" class="btn btn-outline btn-sm">Export Filtered CSV</a>
+  </div>
+
+  <div class="card-body">
+    <form method="GET" action="{{ url_for('admin_participants') }}" class="toolbar">
+      <div class="filter-group">
+        <input
+          type="search"
+          name="q"
+          class="form-control search-input"
+          value="{{ search }}"
+          placeholder="Search name, email, ID, organization..."
+          aria-label="Search participants"
+        >
+        <select name="status" class="form-control" style="width:auto;min-width:170px;" aria-label="Filter by attendance status">
+          <option value="all" {% if status == 'all' %}selected{% endif %}>All Statuses</option>
+          <option value="checked_in" {% if status == 'checked_in' %}selected{% endif %}>Checked In</option>
+          <option value="not_checked_in" {% if status == 'not_checked_in' %}selected{% endif %}>Not Checked In</option>
+        </select>
+        <select name="sort" class="form-control" style="width:auto;min-width:170px;" aria-label="Sort participants">
+          <option value="newest" {% if sort == 'newest' %}selected{% endif %}>Newest Registered</option>
+          <option value="oldest" {% if sort == 'oldest' %}selected{% endif %}>Oldest Registered</option>
+          <option value="name_asc" {% if sort == 'name_asc' %}selected{% endif %}>Name (A–Z)</option>
+          <option value="name_desc" {% if sort == 'name_desc' %}selected{% endif %}>Name (Z–A)</option>
+          <option value="checkin_desc" {% if sort == 'checkin_desc' %}selected{% endif %}>Latest Check-In</option>
+        </select>
+        <button type="submit" class="btn btn-primary">Apply</button>
+        {% if search or status != 'all' or sort != 'newest' %}
+          <a href="{{ url_for('admin_participants') }}" class="btn btn-outline">Reset</a>
+        {% endif %}
+      </div>
+    </form>
+
+    <div class="table-responsive">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>Registration ID</th>
+            <th>Full Name</th>
+            <th>Email Address</th>
+            <th>Organization</th>
+            <th>Contact Number</th>
+            <th>Registration Date</th>
+            <th>Attendance Status</th>
+            <th>Check-in Time</th>
+            <th>Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% if participants %}
+            {% for p in participants %}
+              <tr>
+                <td class="mono">{{ p.registration_id }}</td>
+                <td style="font-weight:600;color:var(--navy);">{{ p.full_name }}</td>
+                <td>{{ p.email }}</td>
+                <td>{{ p.organization }}</td>
+                <td>{{ p.contact_number }}</td>
+                <td style="white-space:nowrap;">{{ p.registration_date }}</td>
+                <td>
+                  {% if p.attendance_status == 'Checked In' %}
+                    <span class="badge badge-success">Checked In</span>
+                  {% else %}
+                    <span class="badge badge-warning">Not Checked In</span>
+                  {% endif %}
+                </td>
+                <td style="white-space:nowrap;">{{ p.check_in_time or '—' }}</td>
+                <td style="white-space:nowrap;">
+                  <div style="display:flex;gap:6px;">
+                    <button
+                      type="button"
+                      class="btn btn-outline btn-sm view-participant-btn"
+                      data-reg-id="{{ p.registration_id }}"
+                      data-name="{{ p.full_name }}"
+                      data-email="{{ p.email }}"
+                      data-org="{{ p.organization }}"
+                      data-phone="{{ p.contact_number }}"
+                      data-reg-date="{{ p.registration_date }}"
+                      data-status="{{ p.attendance_status }}"
+                      data-checkin="{{ p.check_in_time or 'Not yet checked in' }}"
+                      data-email-status="{{ p.email_status }}"
+                      data-qr-url="{{ url_for('static', filename=p.qr_code_path) }}"
+                      data-download-url="{{ url_for('download_qr', registration_id=p.registration_id) }}"
+                    >
+                      Details / QR
+                    </button>
+                    <a href="{{ url_for('download_qr', registration_id=p.registration_id) }}" class="btn btn-primary btn-sm">
+                      Download QR
+                    </a>
+                  </div>
+                </td>
+              </tr>
+            {% endfor %}
+          {% else %}
+            <tr>
+              <td colspan="9" style="text-align:center;padding:32px;color:var(--text-subtle);">
+                No participants match the current search or filter criteria.
+              </td>
+            </tr>
+          {% endif %}
+        </tbody>
+      </table>
+    </div>
+
+    <div class="pagination">
+      <div>Page <strong>{{ page }}</strong> of <strong>{{ total_pages }}</strong> ({{ total_count }} total)</div>
+      <div class="pagination-controls">
+        {% if page > 1 %}
+          <a href="{{ url_for('admin_participants', q=search, status=status, sort=sort, page=page-1) }}" class="btn btn-outline btn-sm">Previous</a>
+        {% endif %}
+        {% if page < total_pages %}
+          <a href="{{ url_for('admin_participants', q=search, status=status, sort=sort, page=page+1) }}" class="btn btn-outline btn-sm">Next</a>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Participant Details & QR Code Modal -->
+<div id="participantModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+  <div class="modal-card">
+    <div class="modal-header">
+      <div class="brand">
+        <img src="{{ url_for('static', filename='images/evesy-logo.svg') }}" alt="Evesy Logo" style="width:28px;height:28px;">
+        <h3 id="modalTitle" style="margin:0;font-size:1.05rem;color:var(--navy);">Participant QR Ticket</h3>
+      </div>
+      <button type="button" id="closeModalBtn" class="btn btn-outline btn-sm" aria-label="Close modal">&times;</button>
+    </div>
+    <div class="modal-body">
+      <div style="text-align:center;margin-bottom:16px;">
+        <img id="modalQrImg" src="" alt="Participant QR Code" style="width:190px;height:190px;margin:0 auto 10px;border:1px solid var(--border);border-radius:8px;padding:8px;background:#fff;">
+        <div id="modalRegId" class="ticket-id-pill"></div>
+      </div>
+
+      <dl class="detail-list">
+        <dt>Full Name</dt>
+        <dd id="modalName"></dd>
+        <dt>Email</dt>
+        <dd id="modalEmail"></dd>
+        <dt>Organization</dt>
+        <dd id="modalOrg"></dd>
+        <dt>Contact</dt>
+        <dd id="modalPhone"></dd>
+        <dt>Registered</dt>
+        <dd id="modalRegDate"></dd>
+        <dt>Attendance</dt>
+        <dd id="modalStatus"></dd>
+        <dt>Check-in Time</dt>
+        <dd id="modalCheckin"></dd>
+        <dt>Email Status</dt>
+        <dd id="modalEmailStatus"></dd>
+      </dl>
+
+      <div style="display:flex;gap:10px;margin-top:20px;">
+        <a id="modalDownloadBtn" href="#" class="btn btn-primary" style="flex:1;">Download QR Code</a>
+        <button type="button" id="modalDoneBtn" class="btn btn-outline">Close</button>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  (function () {
+    const modal = document.getElementById('participantModal');
+    const closeBtn = document.getElementById('closeModalBtn');
+    const doneBtn = document.getElementById('modalDoneBtn');
+
+    function closeModal() {
+      modal.classList.add('hidden');
+    }
+
+    document.querySelectorAll('.view-participant-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        document.getElementById('modalRegId').textContent = btn.dataset.regId;
+        document.getElementById('modalName').textContent = btn.dataset.name;
+        document.getElementById('modalEmail').textContent = btn.dataset.email;
+        document.getElementById('modalOrg').textContent = btn.dataset.org;
+        document.getElementById('modalPhone').textContent = btn.dataset.phone;
+        document.getElementById('modalRegDate').textContent = btn.dataset.regDate;
+        document.getElementById('modalStatus').textContent = btn.dataset.status;
+        document.getElementById('modalCheckin').textContent = btn.dataset.checkin;
+        document.getElementById('modalEmailStatus').textContent = btn.dataset.emailStatus;
+        document.getElementById('modalQrImg').src = btn.dataset.qrUrl;
+        document.getElementById('modalDownloadBtn').href = btn.dataset.downloadUrl;
+        modal.classList.remove('hidden');
+      });
+    });
+
+    closeBtn.addEventListener('click', closeModal);
+    doneBtn.addEventListener('click', closeModal);
+    modal.addEventListener('click', (e) => {
+      if (e.target === modal) closeModal();
+    });
+  })();
+</script>
+{% endblock %}

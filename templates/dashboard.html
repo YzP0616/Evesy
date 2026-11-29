@@ -1,0 +1,133 @@
+{% extends "base.html" %}
+{% set is_admin_page = True %}
+{% block title %}Evesy Admin Dashboard{% endblock %}
+{% block page_heading %}Evesy Admin Dashboard{% endblock %}
+
+{% block admin_content %}
+<div class="stats-grid">
+  <div class="stat-card">
+    <div>
+      <div class="stat-label">Total Registered Participants</div>
+      <div class="stat-value">{{ stats.total }}</div>
+    </div>
+    <div class="stat-icon blue" aria-hidden="true">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+    </div>
+  </div>
+
+  <div class="stat-card">
+    <div>
+      <div class="stat-label">Checked-In Participants</div>
+      <div class="stat-value" style="color:var(--success);">{{ stats.checked_in }}</div>
+    </div>
+    <div class="stat-icon green" aria-hidden="true">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
+    </div>
+  </div>
+
+  <div class="stat-card">
+    <div>
+      <div class="stat-label">Not Checked-In Participants</div>
+      <div class="stat-value" style="color:var(--warning-text);">{{ stats.not_checked_in }}</div>
+    </div>
+    <div class="stat-icon amber" aria-hidden="true">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+    </div>
+  </div>
+
+  <div class="stat-card">
+    <div>
+      <div class="stat-label">Attendance Percentage</div>
+      <div class="stat-value">{{ stats.attendance_percentage }}%</div>
+    </div>
+    <div class="stat-icon navy" aria-hidden="true">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
+    </div>
+  </div>
+</div>
+
+<div class="dashboard-grid">
+  <!-- Recent Activity -->
+  <section class="card">
+    <div class="card-header">
+      <div>
+        <h2 class="card-title">Recent Activity</h2>
+        <p class="card-subtitle">Latest participant registrations and check-ins from SQLite</p>
+      </div>
+      <a href="{{ url_for('admin_attendance') }}" class="btn btn-outline btn-sm">View All</a>
+    </div>
+    <div class="card-body">
+      {% if recent_activity %}
+        <div class="activity-list">
+          {% for item in recent_activity %}
+            <div class="activity-item">
+              <div>
+                <div style="font-weight:600;color:var(--navy);">{{ item.full_name }}</div>
+                <div style="font-size:0.82rem;color:var(--text-subtle);">
+                  <span class="mono">{{ item.registration_id }}</span> &bull; {{ item.organization }}
+                </div>
+              </div>
+              <div style="text-align:right;">
+                {% if item.activity_type == 'Checked In' %}
+                  <span class="badge badge-success">Checked In</span>
+                {% else %}
+                  <span class="badge badge-neutral">Registered</span>
+                {% endif %}
+                <div style="font-size:0.76rem;color:var(--text-subtle);margin-top:4px;">{{ item.activity_time }}</div>
+              </div>
+            </div>
+          {% endfor %}
+        </div>
+      {% else %}
+        <div style="text-align:center;padding:32px 16px;color:var(--text-subtle);">
+          No participant activity yet. Share the public registration page to get started.
+        </div>
+      {% endif %}
+    </div>
+  </section>
+
+  <!-- Attendance Progress & Quick Actions -->
+  <section class="card">
+    <div class="card-header">
+      <div>
+        <h2 class="card-title">Attendance Overview</h2>
+        <p class="card-subtitle">{{ event_name }}</p>
+      </div>
+    </div>
+    <div class="card-body">
+      <div style="display:flex;justify-content:space-between;align-items:baseline;">
+        <span style="font-size:0.9rem;font-weight:600;color:var(--text-muted);">Check-In Completion</span>
+        <span style="font-size:1.25rem;font-weight:800;color:var(--navy);">{{ stats.attendance_percentage }}%</span>
+      </div>
+      <div class="progress-track" role="progressbar" aria-valuenow="{{ stats.attendance_percentage }}" aria-valuemin="0" aria-valuemax="100">
+        <div class="progress-fill" style="width: {{ stats.attendance_percentage }}%;"></div>
+      </div>
+      <div style="display:flex;justify-content:space-between;font-size:0.84rem;color:var(--text-subtle);margin-bottom:22px;">
+        <span>{{ stats.checked_in }} Checked In</span>
+        <span>{{ stats.not_checked_in }} Remaining</span>
+      </div>
+
+      <div style="background:var(--bg);border:1px solid var(--border);border-radius:var(--radius-sm);padding:14px;margin-bottom:20px;font-size:0.88rem;">
+        <div style="display:flex;justify-content:space-between;margin-bottom:6px;">
+          <span style="color:var(--text-subtle);">Event Date</span>
+          <strong style="color:var(--navy);">{{ event_date }}</strong>
+        </div>
+        <div style="display:flex;justify-content:space-between;margin-bottom:6px;">
+          <span style="color:var(--text-subtle);">Venue</span>
+          <strong style="color:var(--navy);text-align:right;">{{ event_venue }}</strong>
+        </div>
+        <div style="display:flex;justify-content:space-between;">
+          <span style="color:var(--text-subtle);">Confirmation Emails Sent</span>
+          <strong style="color:var(--navy);">{{ stats.emails_sent }} / {{ stats.total }}</strong>
+        </div>
+      </div>
+
+      <div style="display:flex;flex-direction:column;gap:10px;">
+        <a href="{{ url_for('admin_scanner') }}" class="btn btn-primary btn-block">Launch QR Attendance Scanner</a>
+        <a href="{{ url_for('admin_participants') }}" class="btn btn-outline btn-block">Manage Participants</a>
+        <a href="{{ url_for('admin_export') }}" class="btn btn-outline btn-block">Export Attendance CSV</a>
+      </div>
+    </div>
+  </section>
+</div>
+{% endblock %}

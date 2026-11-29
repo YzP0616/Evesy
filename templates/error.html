@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block title %}{{ title }} – Evesy{% endblock %}
+
+{% block content %}
+<main class="auth-page">
+  <div class="auth-card" style="text-align:center;">
+    <a href="{{ url_for('register_page') }}" class="brand" style="justify-content:center;margin-bottom:18px;">
+      <img src="{{ url_for('static', filename='images/evesy-logo.svg') }}" alt="Evesy Logo" class="brand-mark">
+      <span class="brand-text" style="text-align:left;">
+        <span class="brand-name">Evesy</span>
+        <span class="brand-tagline">Every Event, Easily.</span>
+      </span>
+    </a>
+    <div style="font-size:2.5rem;font-weight:800;color:var(--blue);line-height:1;">{{ code }}</div>
+    <h1 style="margin:10px 0 8px;font-size:1.35rem;color:var(--navy);">{{ title }}</h1>
+    <p style="margin:0 0 22px;color:var(--text-muted);font-size:0.92rem;">{{ message }}</p>
+    <a href="{{ url_for('register_page') }}" class="btn btn-primary">Return to Home</a>
+  </div>
+</main>
+{% endblock %}

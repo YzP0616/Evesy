@@ -1,0 +1,150 @@
+{% extends "base.html" %}
+{% set is_admin_page = True %}
+{% block title %}Evesy Attendance Scanner{% endblock %}
+{% block page_heading %}Evesy Attendance Scanner{% endblock %}
+
+{% block admin_content %}
+<!-- Live Attendance Counters -->
+<div class="stats-grid" style="grid-template-columns:repeat(3,minmax(0,1fr));margin-bottom:20px;">
+  <div class="stat-card">
+    <div>
+      <div class="stat-label">Total Registered</div>
+      <div id="liveTotal" class="stat-value">{{ stats.total }}</div>
+    </div>
+    <div class="stat-icon blue" aria-hidden="true">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/></svg>
+    </div>
+  </div>
+  <div class="stat-card">
+    <div>
+      <div class="stat-label">Checked In</div>
+      <div id="liveCheckedIn" class="stat-value" style="color:var(--success);">{{ stats.checked_in }}</div>
+    </div>
+    <div class="stat-icon green" aria-hidden="true">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
+    </div>
+  </div>
+  <div class="stat-card">
+    <div>
+      <div class="stat-label">Attendance Rate</div>
+      <div id="livePct" class="stat-value">{{ stats.attendance_percentage }}%</div>
+    </div>
+    <div class="stat-icon navy" aria-hidden="true">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
+    </div>
+  </div>
+</div>
+
+<div class="scanner-grid">
+  <!-- Camera Scanner Card -->
+  <section class="card">
+    <div class="card-header">
+      <div>
+        <h2 class="card-title">QR Code Camera Scanner</h2>
+        <p class="card-subtitle">Point the camera at the participant's Evesy QR ticket</p>
+      </div>
+      <span id="scannerStatusBadge" class="badge badge-neutral">Camera Idle</span>
+    </div>
+
+    <div class="card-body">
+      <div class="form-group">
+        <label for="cameraSelect" class="form-label">Select Camera</label>
+        <select id="cameraSelect" class="form-control">
+          <option value="">Detecting available cameras...</option>
+        </select>
+      </div>
+
+      <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:16px;">
+        <button type="button" id="startScanBtn" class="btn btn-primary">
+          Start Scanning
+        </button>
+        <button type="button" id="stopScanBtn" class="btn btn-danger" disabled>
+          Stop Scanning
+        </button>
+        <button type="button" id="refreshCamBtn" class="btn btn-outline">
+          Refresh Cameras
+        </button>
+      </div>
+
+      <div id="qr-reader" class="qr-reader-frame">
+        <div id="cameraPlaceholder" style="padding:24px;text-align:center;">
+          <p style="margin:0 0 6px;font-weight:600;color:#e2e8f0;">Camera Preview Ready</p>
+          <p style="margin:0;font-size:0.85rem;color:#94a3b8;">Click <strong>Start Scanning</strong> and grant camera permission when prompted.</p>
+        </div>
+      </div>
+
+      <div id="cameraErrorBox" class="alert alert-error hidden" style="margin-top:14px;"></div>
+    </div>
+  </section>
+
+  <!-- Verification Result & Manual Check-In -->
+  <div style="display:flex;flex-direction:column;gap:20px;">
+    <section class="card">
+      <div class="card-header">
+        <h2 class="card-title">Verification Result</h2>
+      </div>
+      <div class="card-body">
+        <div id="scanResultBox" class="scan-result-card">
+          <div id="resultTitle" style="font-size:1.05rem;font-weight:700;color:var(--navy);">
+            Waiting for QR Scan
+          </div>
+          <div id="resultMessage" style="font-size:0.9rem;color:var(--text-muted);margin-top:4px;">
+            Scan a participant's QR code or enter their Registration ID below to verify attendance.
+          </div>
+
+          <dl id="participantDetails" class="detail-list hidden">
+            <dt>Participant</dt>
+            <dd id="resName"></dd>
+            <dt>Registration ID</dt>
+            <dd id="resRegId" class="mono"></dd>
+            <dt>Organization</dt>
+            <dd id="resOrg"></dd>
+            <dt>Status</dt>
+            <dd id="resStatus"></dd>
+            <dt>Check-in Time</dt>
+            <dd id="resTime"></dd>
+          </dl>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">Manual Registration ID Lookup</h2>
+          <p class="card-subtitle">Alternative check-in when camera scanning is unavailable</p>
+        </div>
+      </div>
+      <div class="card-body">
+        <form id="manualCheckinForm" style="display:flex;gap:10px;flex-wrap:wrap;">
+          <input
+            type="text"
+            id="manualRegId"
+            class="form-control"
+            style="flex:1;min-width:180px;"
+            placeholder="e.g., EVS-2026-A7K9M2"
+            required
+          >
+          <button type="submit" id="manualSubmitBtn" class="btn btn-navy">Check In Manually</button>
+        </form>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-header">
+        <h2 class="card-title">Session Scan History</h2>
+      </div>
+      <div class="card-body">
+        <div id="scanHistoryList" style="font-size:0.86rem;color:var(--text-subtle);">
+          No scans recorded in this session yet.
+        </div>
+      </div>
+    </section>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/html5-qrcode.min.js') }}"></script>
+<script src="{{ url_for('static', filename='js/scanner.js') }}"></script>
+{% endblock %}

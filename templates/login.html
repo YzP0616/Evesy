@@ -1,0 +1,68 @@
+{% extends "base.html" %}
+{% block title %}Admin Login – Evesy{% endblock %}
+
+{% block content %}
+<main class="auth-page">
+  <div class="auth-card">
+    <div class="auth-header">
+      <a href="{{ url_for('register_page') }}" class="brand">
+        <img src="{{ url_for('static', filename='images/evesy-logo.svg') }}" alt="Evesy Logo" class="brand-mark">
+        <span class="brand-text" style="text-align:left;">
+          <span class="brand-name">Evesy</span>
+          <span class="brand-tagline">Every Event, Easily.</span>
+        </span>
+      </a>
+      <h1>Administrator Sign In</h1>
+      <p>Sign in to manage participants, scan QR tickets, and view attendance reports.</p>
+    </div>
+
+    {% with messages = get_flashed_messages(with_categories=true) %}
+      {% if messages %}
+        {% for category, message in messages %}
+          <div class="alert alert-{{ 'error' if category == 'error' else category }}">{{ message }}</div>
+        {% endfor %}
+      {% endif %}
+    {% endwith %}
+
+    <form action="{{ url_for('admin_login') }}" method="POST">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      {% if request.args.get('next') %}
+        <input type="hidden" name="next" value="{{ request.args.get('next') }}">
+      {% endif %}
+
+      <div class="form-group">
+        <label for="username" class="form-label">Username</label>
+        <input
+          type="text"
+          id="username"
+          name="username"
+          class="form-control"
+          value="{{ username or '' }}"
+          placeholder="Enter admin username"
+          required
+          autocomplete="username"
+        >
+      </div>
+
+      <div class="form-group">
+        <label for="password" class="form-label">Password</label>
+        <input
+          type="password"
+          id="password"
+          name="password"
+          class="form-control"
+          placeholder="Enter admin password"
+          required
+          autocomplete="current-password"
+        >
+      </div>
+
+      <button type="submit" class="btn btn-navy btn-lg btn-block">Sign In to Dashboard</button>
+    </form>
+
+    <div style="margin-top:20px;text-align:center;font-size:0.86rem;">
+      <a href="{{ url_for('register_page') }}">&larr; Back to Public Registration</a>
+    </div>
+  </div>
+</main>
+{% endblock %}
